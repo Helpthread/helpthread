@@ -610,6 +610,30 @@ function OriginalMessageModal({ thread, onClose }: { thread: ThreadView; onClose
   )
 }
 
+/** MessageBand's failed-delivery box without its "will keep retrying" line. */
+function DeliveryFailedNotice() {
+  return (
+    <div
+      style={{
+        marginTop: 10,
+        display: 'flex',
+        alignItems: 'baseline',
+        gap: 10,
+        flexWrap: 'wrap',
+        padding: '10px 14px',
+        borderRadius: 'var(--ht-radius-md)',
+        background: 'var(--ht-critical-soft)',
+        border: '1px solid color-mix(in oklab, var(--ht-critical) 28%, transparent)',
+      }}
+    >
+      <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--ht-critical)' }}>
+        This reply didn't reach the customer.
+      </span>
+      <span style={{ fontSize: 12.5, color: 'var(--ht-ink-muted)' }}>Delivery failed.</span>
+    </div>
+  )
+}
+
 export function ConversationScreen({
   conversation,
   position,
@@ -682,8 +706,13 @@ export function ConversationScreen({
 
   const [openMessageMenuId, setOpenMessageMenuId] = useState<string | null>(null)
   const [originalMessage, setOriginalMessage] = useState<ThreadView | null>(null)
-  // The Assistant draft being edited in place, if any.
-  const [editingDraftId, setEditingDraftId] = useState<string | null>(null)
+  // The Assistant draft being edited in place, if any. A refresh can show that
+  // the draft was resolved elsewhere, so only one still in review counts.
+  const [requestedEditId, setEditingDraftId] = useState<string | null>(null)
+  const editingDraftId =
+    conversation.threads.find(
+      (thread) => thread.id === requestedEditId && thread.draftStatus === 'awaiting_review',
+    )?.id ?? null
   const [shownDiscardedIds, setShownDiscardedIds] = useState<string[]>([])
 
   useEffect(() => {
@@ -1662,8 +1691,13 @@ export function ConversationScreen({
                   }
                   fromAddr={thread.from}
                   time={messageTime(thread.createdAt)}
-                  delivery={thread.deliveryStatus ?? undefined}
-                  failed={thread.deliveryStatus === 'failed'}
+                  // MessageBand's own failed notice promises endless retries,
+                  // which isn't true, so this screen renders its own below.
+                  delivery={
+                    thread.deliveryStatus === 'failed'
+                      ? undefined
+                      : (thread.deliveryStatus ?? undefined)
+                  }
                   viewedAt={
                     thread.customerViewedAt !== null
                       ? relativeTime(thread.customerViewedAt)
@@ -1679,9 +1713,14 @@ export function ConversationScreen({
                       customerName={customerName}
                       status={status}
                       editing={editingDraftId === thread.id}
+                      editingAnother={editingDraftId !== null && editingDraftId !== thread.id}
                       onEditingChange={(editing) => setEditingDraftId(editing ? thread.id : null)}
                       onResolved={(nextStatus) => {
-                        if (nextStatus !== undefined) setLocalStatus(nextStatus)
+                        // A reopen must not undo a status picked while approval was in flight.
+                        if (nextStatus !== undefined)
+                          setLocalStatus((current) =>
+                            nextStatus === 'active' && current !== 'closed' ? current : nextStatus,
+                          )
                         router.refresh()
                       }}
                     />
@@ -1695,6 +1734,7 @@ export function ConversationScreen({
                   ) : (
                     (thread.bodyText ?? '')
                   )}
+                  {thread.deliveryStatus === 'failed' && <DeliveryFailedNotice />}
                   {/* HT-46 read path, maintainer-approved addition beyond the design
                       prototype (flagged for maintainer sign-off). An empty list
                       renders nothing — zero layout shift either way. Signed

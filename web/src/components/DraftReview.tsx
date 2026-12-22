@@ -29,6 +29,7 @@ export function DraftReview({
   customerName,
   status,
   editing,
+  editingAnother,
   onEditingChange,
   onResolved,
 }: {
@@ -37,6 +38,8 @@ export function DraftReview({
   customerName: string
   status: ConversationStatus
   editing: boolean
+  /** Another draft in this conversation has edits in progress, which switching would lose. */
+  editingAnother: boolean
   onEditingChange: (editing: boolean) => void
   /** The draft left review, or may have: re-read the conversation. `nextStatus` is set when its status is known to have changed. */
   onResolved: (nextStatus?: ConversationStatus) => void
@@ -144,16 +147,24 @@ export function DraftReview({
     setError(result?.message ?? "Couldn't discard the draft. Please try again.")
   }
 
-  function onEditorKeyDown(event: KeyboardEvent): void {
+  function onKeyDown(event: KeyboardEvent): void {
     if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter') return
-    // Stop here so an open composer doesn't also send ITS reply.
-    event.preventDefault()
+    // Stop here, for the buttons as well as the editor, so an open composer
+    // doesn't also send ITS reply.
     event.stopPropagation()
+    if (event.target !== editorRef.current) return
+    event.preventDefault()
     void approve()
   }
 
   return (
-    <div style={{ whiteSpace: 'normal' }}>
+    // biome-ignore lint/a11y/useSemanticElements: a <fieldset> brings form styling, and this is not a form
+    <div
+      role="group"
+      aria-label="Assistant draft"
+      style={{ whiteSpace: 'normal' }}
+      onKeyDown={onKeyDown}
+    >
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
         <StatusPill
           status="pending"
@@ -176,7 +187,6 @@ export function DraftReview({
           tabIndex={0}
           aria-multiline="true"
           aria-label="Edit draft"
-          onKeyDown={onEditorKeyDown}
           onInput={(event) => {
             setLength(normalizedInnerText(event.currentTarget).length)
             setError(null)
@@ -243,7 +253,8 @@ export function DraftReview({
           <>
             <Button
               variant="outline"
-              disabled={busy !== null}
+              disabled={busy !== null || editingAnother}
+              title={editingAnother ? 'Finish editing the other draft first' : undefined}
               onClick={() => onEditingChange(true)}
             >
               Edit

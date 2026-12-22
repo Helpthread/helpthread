@@ -1,7 +1,7 @@
 /** Reply-mode formatting is honestly reported only when the Agent actually
  *  used it — checked by tag presence, not by diffing markup. */
 export function hasRichFormatting(el: HTMLElement): boolean {
-  return el.querySelector('b, i, ul, a') !== null
+  return el.querySelector('b, strong, i, em, ul, ol, a') !== null
 }
 
 /** contenteditable's `innerText` reports a trailing newline for the last
