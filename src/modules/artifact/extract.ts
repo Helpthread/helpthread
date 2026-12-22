@@ -338,7 +338,7 @@ export async function safeExtract(
       )
     }
 
-    toWrite.push({ name, data })
+    toWrite.push({ name: dedupeKey, data })
   }
 
   // Safe after the checks above: every name is already free of `..` and
