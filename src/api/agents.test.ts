@@ -20,6 +20,7 @@ import type { EmailSender, OutboundEmail } from '../providers/index.js'
 import { type AgentRecord, type AgentStore, createAgentStore } from '../store/agents.js'
 import { createAssistantStore } from '../store/assistants.js'
 import { createConversationStore } from '../store/conversations.js'
+import { createLoginAttemptStore, LOGIN_LIMITS } from '../store/login-attempts.js'
 import { createMailboxStore, type MailboxStore } from '../store/mailboxes.js'
 import { createSavedReplyStore } from '../store/saved-replies.js'
 import { ENCRYPTION_KEY_BYTES } from '../store/token-crypto.js'
@@ -106,6 +107,7 @@ describe('Agents & Authentication API', () => {
         store: agentStore,
         providers: [createPasswordAuthProvider({ agentStore })],
         mailboxStore,
+        loginAttempts: createLoginAttemptStore(db),
         ...(overrides.uiBaseUrl !== undefined ? { uiBaseUrl: overrides.uiBaseUrl } : {}),
         ...(setupSecret !== undefined ? { setupSecret } : {}),
       },
@@ -336,6 +338,43 @@ describe('Agents & Authentication API', () => {
       expect(res.status).toBe(200)
       const body = (await res.json()) as { agent: { id: string } }
       expect(body.agent.id).toBe(result.agent.id)
+    })
+
+    it('answers 429 past the limit, even for the right password, and identically for an unknown email', async () => {
+      const { api, agentStore } = await freshApi()
+      const created = await agentStore.createAgent({
+        name: 'Target',
+        email: 'target@example.test',
+        role: 'agent',
+        status: 'active',
+        passwordHash: hashPassword('correct-password'),
+      })
+      if (!created.ok) throw new Error('expected ok')
+      const attempt = (email: string, password: string, ip: string) => {
+        const request = req('POST', '/api/v1/auth/verify', {
+          body: { providerKey: 'password', email, password },
+        })
+        request.headers.set('X-Helpthread-Client-IP', ip)
+        return api(request)
+      }
+
+      const refusals: unknown[] = []
+      for (const email of ['target@example.test', 'nobody@example.test']) {
+        for (let i = 0; i < LOGIN_LIMITS.accountAndAddress; i++) {
+          expect((await attempt(email, 'wrong-password', '203.0.113.7')).status).toBe(401)
+        }
+        const refused = await attempt(email, 'correct-password', '203.0.113.7')
+        expect(refused.status).toBe(429)
+        expect(Number(refused.headers.get('Retry-After'))).toBeGreaterThan(0)
+        refusals.push(await refused.json())
+      }
+      expect(refusals[0]).toEqual(refusals[1])
+      expect(refusals[0]).toMatchObject({ error: { code: 'too_many_attempts' } })
+
+      // The real Agent, somewhere else, is unaffected.
+      expect(
+        (await attempt('target@example.test', 'correct-password', '198.51.100.4')).status,
+      ).toBe(200)
     })
 
     it('is uniformly 401 for unknown email, wrong password, invited, and disabled — same status/code/body shape', async () => {

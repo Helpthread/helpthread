@@ -470,8 +470,14 @@ Document the retirement in the runbook and README.
   per-identity token nonce/version). Called out so it is not assumed free.*
 - **Session crypto** remains HMAC using Web Crypto on Edge. Middleware only *verifies* the
   cookie — it never touches the Agent store, so the Edge/`node:crypto` constraint holds.
-- **Rate limiting** remains a per-instance gap — more pressing with multiple accounts and a
-  public login. Not solved here; called out.
+- **Password guessing is limited** (`src/store/login-attempts.ts`), across all instances, over
+  15-minute windows: 50 attempts per client address, 10 per account from one address, 100 per
+  account in total. The last is the loosest because it is the one a stranger could use to keep
+  an Agent out. Over the limit, `/auth/verify` and `/auth/step-up/password` answer
+  `429 too_many_attempts` with `Retry-After`, without checking the password and identically for
+  unknown emails. A correct password gives its attempt back. The browser's address reaches the
+  engine in `X-Helpthread-Client-IP`, set by the inbox server; without it only the per-account
+  limit applies. `/setup` and invite tokens are not limited: neither is guessable.
 - **Charter "own your data":** identity is entirely self-contained in the operator's own
   Postgres. No Helpthread-hosted identity service, ever. A premium Google-SSO module uses the
   *operator's own* Google Workspace (OIDC), not ours.

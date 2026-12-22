@@ -41,6 +41,17 @@ export function json(status: number, body: unknown): Response {
   })
 }
 
+/** `429` for a sign-in refused by the attempt limit, before the password was looked at. The message is the same for every email, known or not. */
+export function tooManyAttempts(retryAfterSeconds: number): Response {
+  const response = apiError(
+    429,
+    'too_many_attempts',
+    'Too many sign-in attempts. Wait a few minutes and try again.',
+  )
+  response.headers.set('Retry-After', String(retryAfterSeconds))
+  return response
+}
+
 /**
  * Build an empty `204 No Content` response (spec §4d's successful soft
  * delete, v1.1 — the one success in this API with no body). Still carries

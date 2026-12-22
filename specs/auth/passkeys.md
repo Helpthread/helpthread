@@ -627,9 +627,8 @@ lockout into a loud refusal if passkey-only provisioning is ever built (§11).
 - **Attestation `'none'`** (§6.1) means Helpthread never verifies *which* physical
   authenticator produced a credential, only that a valid ceremony occurred. This
   spec does not defend against a compromised authenticator implementation.
-- **Rate limiting: the same unresolved gap agents-and-auth.md §9 names.** None of
-  these endpoints add it. The pre-session ones inherit exactly the per-instance
-  gap `password`'s `/auth/verify` already has.
+- **Rate limiting:** `step-up/password` shares the login limit in agents-and-auth.md §9.
+  The passkey ceremonies themselves are not limited; an assertion cannot be guessed.
 - **No secret leaves the server.** The COSE public key is not a secret but is
   still never returned by any §9 endpoint. No private key ever reaches the web —
   it never leaves the authenticator.
@@ -672,7 +671,7 @@ lockout into a loud refusal if passkey-only provisioning is ever built (§11).
   (§1). Genuine marketplace providers (Google SSO, magic-link, SAML) do wait on
   the §7 exception text and on entitlement infrastructure that does not yet exist
   (agents-and-auth.md §11).
-- **No rate limiting** (§10).
+- **No rate limiting of passkey ceremonies** (§10).
 - **No session revocation / active-session management.** §10 states that a session
   cannot be individually invalidated today; building that (a session table, a
   "sign out everywhere" control) is a real next step this spec does not take on.

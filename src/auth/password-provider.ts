@@ -61,9 +61,9 @@ export function createPasswordAuthProvider(deps: PasswordAuthProviderDeps): Auth
       if (typeof email !== 'string' || typeof password !== 'string') {
         return null
       }
-      // Cap BEFORE any KDF work: this is the one pre-session, rate-limit-free
-      // entry point (HT-53), so an unbounded candidate would buy an attacker
-      // arbitrarily large scrypt input for free. A fast reject here carries no
+      // Cap BEFORE any KDF work: this is a pre-session entry point, so an
+      // unbounded candidate would buy an attacker arbitrarily large scrypt
+      // input for free. A fast reject here carries no
       // per-Agent timing signal — it is conditioned only on the caller's own
       // input, same as the malformed-attempt rejection above. No real password
       // can exceed this: every set-password path enforces the same cap.

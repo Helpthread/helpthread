@@ -55,6 +55,12 @@ export async function loginAction(
     if (error instanceof ApiError && error.status === 401) {
       return { ok: false, message: "That email and password didn't match." }
     }
+    if (error instanceof ApiError && error.status === 429) {
+      return {
+        ok: false,
+        message: 'Too many sign-in attempts. Wait a few minutes and try again.',
+      }
+    }
     return { ok: false, message: 'Could not reach the server. Please try again.' }
   }
 

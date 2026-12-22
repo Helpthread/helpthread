@@ -2217,6 +2217,24 @@ CREATE INDEX IF NOT EXISTS conversations_customer_email_normalized_idx
 `
 
 /**
+ * Migration 036 — login attempt counters (`src/store/login-attempts.ts`).
+ *
+ * `key` is a SHA-256 digest, never a readable email or address. RLS is enabled
+ * explicitly per migration 027's standing rule: this table is created after
+ * that migration's blanket lockdown. Rows are disposable; expired ones are
+ * deleted as new attempts arrive, which the index keeps cheap.
+ */
+const MIGRATION_036_LOGIN_ATTEMPTS = `
+CREATE TABLE login_attempts (
+  key             text PRIMARY KEY,
+  attempts        integer NOT NULL,
+  window_ends_at  timestamptz NOT NULL
+);
+CREATE INDEX login_attempts_window_ends_at_idx ON login_attempts (window_ends_at);
+ALTER TABLE login_attempts ENABLE ROW LEVEL SECURITY;
+`
+
+/**
  * Every migration, in the order they must apply. `id` is the sole ordering
  * key (ascending) — array position is not relied upon, so re-sorting this
  * array by accident is harmless. Exported (read-only) so
@@ -2395,6 +2413,11 @@ export const MIGRATIONS: readonly Migration[] = [
     id: 34,
     name: 'customer_email_lookup',
     sql: MIGRATION_034_CUSTOMER_EMAIL_LOOKUP,
+  },
+  {
+    id: 36,
+    name: 'login_attempts',
+    sql: MIGRATION_036_LOGIN_ATTEMPTS,
   },
 ]
 

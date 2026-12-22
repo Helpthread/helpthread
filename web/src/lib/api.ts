@@ -34,7 +34,7 @@
  */
 
 import 'server-only'
-import { cookies } from 'next/headers'
+import { cookies, headers as requestHeaders } from 'next/headers'
 import type {
   Agent,
   AgentRole,
@@ -363,13 +363,29 @@ export function postSetup(input: {
   return request('/api/v1/setup', { method: 'POST', body: input })
 }
 
-/** `POST /api/v1/auth/verify` — dispatches to the named provider. No acting-Agent header (pre-session). */
-export function postVerify(input: {
+/**
+ * The signing-in browser's address, for the engine's login limit. The proxy in
+ * front of this app sets these headers (Vercel overwrites whatever the client
+ * sent). In `x-forwarded-for` only the LAST entry comes from that proxy;
+ * earlier ones are the client's own claim.
+ */
+async function clientIpHeader(): Promise<Record<string, string>> {
+  const incoming = await requestHeaders()
+  const ip = incoming.get('x-real-ip') ?? incoming.get('x-forwarded-for')?.split(',').at(-1)?.trim()
+  return ip ? { 'X-Helpthread-Client-IP': ip } : {}
+}
+
+/** `POST /api/v1/auth/verify` — dispatches to the named provider. No acting-Agent header (pre-session). `429` (`too_many_attempts`) when the login limit refuses the attempt. */
+export async function postVerify(input: {
   providerKey: string
   email: string
   password: string
 }): Promise<{ agent: Agent }> {
-  return request('/api/v1/auth/verify', { method: 'POST', body: input })
+  return request('/api/v1/auth/verify', {
+    method: 'POST',
+    body: input,
+    headers: await clientIpHeader(),
+  })
 }
 
 /** `GET /api/v1/auth/me` — acting-Agent header REQUIRED. Narrower shape than {@link Agent} — see `SelfAgent`'s doc. */
