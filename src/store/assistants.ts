@@ -37,6 +37,8 @@ export interface AssistantRecord {
   /** The slug of the module operating this Assistant (spec §1's additive-forward rule). */
   module: string
   status: AssistantStatus
+  /** Whether an admin has allowed this Assistant to change a conversation's tags and status (migration 050). `false` unless granted. */
+  canTriage: boolean
   /** The admin Agent who created this Assistant, or `null` — nullable with `ON DELETE SET NULL` (migration 020): deleting that Agent must not delete or orphan a still-live Assistant. */
   createdByAgentId: string | null
   createdAt: Date
@@ -59,12 +61,15 @@ export interface NewAssistant {
   /** The SHA-256 digest of the token's secret part (spec §3) — already hashed by the caller. This store never sees the plaintext token. */
   tokenHash: string
   createdByAgentId?: string | null
+  /** Defaults to `false`. See {@link AssistantRecord.canTriage}. */
+  canTriage?: boolean
 }
 
-/** Fields {@link AssistantStore.patch} may change (spec §3's admin API: `PATCH /api/v1/assistants/{id}` — name, status). */
+/** Fields {@link AssistantStore.patch} may change (spec §3's admin API: `PATCH /api/v1/assistants/{id}` — name, status, canTriage). */
 export interface AssistantPatch {
   name?: string
   status?: AssistantStatus
+  canTriage?: boolean
 }
 
 /** Persistence operations for `assistants`. See the module doc for the token-hashing boundary. */
@@ -78,7 +83,7 @@ export interface AssistantStore {
   /** List every Assistant, ordered by `name` — the roster `GET /api/v1/assistants` (spec §3) serves. */
   list(): Promise<AssistantRecord[]>
 
-  /** Apply `patch` (name and/or status) to Assistant `id`. Returns the updated record, or `null` if `id` doesn't exist. */
+  /** Apply `patch` (name, status, and/or canTriage) to Assistant `id`. Returns the updated record, or `null` if `id` doesn't exist. */
   patch(id: string, patch: AssistantPatch): Promise<AssistantRecord | null>
 
   /** Replace Assistant `id`'s `token_hash` — the store half of `POST /api/v1/assistants/{id}/rotate-token` (spec §3). Throws if no Assistant exists with `id`, matching `AgentStore.setPassword`'s same throw-on-zero-rows convention (every caller already loaded the Assistant before calling this). */
@@ -103,12 +108,14 @@ interface AssistantRow {
   name: string
   module: string
   status: string
+  can_triage: boolean
   created_by_agent_id: string | null
   created_at: Date | string
   updated_at: Date | string
 }
 
-const ASSISTANT_COLUMNS = 'id, name, module, status, created_by_agent_id, created_at, updated_at'
+const ASSISTANT_COLUMNS =
+  'id, name, module, status, can_triage, created_by_agent_id, created_at, updated_at'
 
 function toDate(value: Date | string): Date {
   return value instanceof Date ? value : new Date(value)
@@ -120,6 +127,7 @@ function toAssistantRecord(row: AssistantRow): AssistantRecord {
     name: row.name,
     module: row.module,
     status: row.status as AssistantStatus,
+    canTriage: row.can_triage,
     createdByAgentId: row.created_by_agent_id,
     createdAt: toDate(row.created_at),
     updatedAt: toDate(row.updated_at),
@@ -133,16 +141,29 @@ export function createAssistantStore(db: Db): AssistantStore {
       const [row] =
         input.id !== undefined
           ? await db.query<AssistantRow>(
-              `INSERT INTO assistants (id, name, module, token_hash, created_by_agent_id)
-               VALUES ($1, $2, $3, $4, $5)
+              `INSERT INTO assistants (id, name, module, token_hash, created_by_agent_id, can_triage)
+               VALUES ($1, $2, $3, $4, $5, $6)
                RETURNING ${ASSISTANT_COLUMNS}`,
-              [input.id, input.name, input.module, input.tokenHash, input.createdByAgentId ?? null],
+              [
+                input.id,
+                input.name,
+                input.module,
+                input.tokenHash,
+                input.createdByAgentId ?? null,
+                input.canTriage ?? false,
+              ],
             )
           : await db.query<AssistantRow>(
-              `INSERT INTO assistants (name, module, token_hash, created_by_agent_id)
-               VALUES ($1, $2, $3, $4)
+              `INSERT INTO assistants (name, module, token_hash, created_by_agent_id, can_triage)
+               VALUES ($1, $2, $3, $4, $5)
                RETURNING ${ASSISTANT_COLUMNS}`,
-              [input.name, input.module, input.tokenHash, input.createdByAgentId ?? null],
+              [
+                input.name,
+                input.module,
+                input.tokenHash,
+                input.createdByAgentId ?? null,
+                input.canTriage ?? false,
+              ],
             )
       return toAssistantRecord(row)
     },
@@ -173,6 +194,10 @@ export function createAssistantStore(db: Db): AssistantStore {
       if (patch.status !== undefined) {
         params.push(patch.status)
         sets.push(`status = $${params.length}`)
+      }
+      if (patch.canTriage !== undefined) {
+        params.push(patch.canTriage)
+        sets.push(`can_triage = $${params.length}`)
       }
       if (sets.length === 0) {
         // No-op patch — fetch-and-return rather than issue a malformed

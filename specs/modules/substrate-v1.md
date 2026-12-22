@@ -128,13 +128,17 @@ it), `token_hash`, `status ('active','disabled')`, `created_by_agent_id`, timest
   amending agent-inbox-v1 §3's "only auth model" statement (§7 below).
 - **Admin API** (admin-role Agents, same conventions as `/agents`):
   `POST /api/v1/assistants` (returns the token once), `GET /api/v1/assistants`,
-  `PATCH /api/v1/assistants/{id}` (name, status), `POST …/{id}/rotate-token`.
-- **Fixed capability set, not a scopes system** (v1 simplicity): an assistant may read
+  `PATCH /api/v1/assistants/{id}` (name, status, canTriage), `POST …/{id}/rotate-token`.
+- **Small capability set, not a scopes system** (v1 simplicity): an assistant may read
   conversations/threads, create drafts, and create notes. It may **not** send, approve,
-  change status/tags/assignee, touch admin surfaces, or read soft-deleted conversations
+  change the assignee, touch admin surfaces, or read soft-deleted conversations
   (which are indistinguishable from nonexistent on this surface too). Any wider
   capability waits for a module that needs it and ships publicly (charter: zero
   privileged first-party access).
+- **One grantable capability, `canTriage`**: an admin Agent may allow a given assistant
+  to change a conversation's tags and status (`PUT …/tags`, `PATCH /conversations/{id}`).
+  Off by default, set on `POST` or `PATCH /api/v1/assistants`. It exists so a module that
+  sorts mail never has to hold the service token.
 
 **Author identity going forward**: from this increment on, every new thread row carries
 `author_kind`, and authoring identity where the caller asserts one — assistant calls
@@ -337,3 +341,5 @@ to land in `specs/api/agent-inbox-v1.md` alongside implementation:
   retrofits (maintainer decision). Same day, during implementation: §2's CHECK predicate corrected
   for the three-valued-logic NULL trap (`IS NOT NULL` guards added; found by a failing
   store test).
+- **2026-12-22**: §3 gains one grantable capability, `canTriage` (tags and status), so a
+  module that sorts mail can do so without the service token. Default unchanged.

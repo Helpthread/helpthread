@@ -29,7 +29,8 @@ curl -X POST "$BASE_URL/api/v1/assistants" \
 
 Both `name` (1–200 characters) and `module` (1–100 characters, free text —
 nothing validates it against a registry) are required; either missing or
-out of range is `400 validation_failed`.
+out of range is `400 validation_failed`. Add `"canTriage": true` only if the
+module needs to change tags and status ([below](#letting-an-assistant-change-tags-and-status)).
 
 Response, `201`:
 
@@ -40,6 +41,7 @@ Response, `201`:
     "name": "Draft Assistant",
     "module": "your-module-slug",
     "status": "active",
+    "canTriage": false,
     "createdByAgentId": "<admin Agent's uuid>",
     "createdAt": "2026-07-19T00:00:00.000Z",
     "updatedAt": "2026-07-19T00:00:00.000Z"
@@ -83,14 +85,14 @@ curl -X POST "$BASE_URL/api/v1/assistants/$ASSISTANT_ID/rotate-token" \
 
 Also available, both admin-only: `GET /api/v1/assistants` (roster, never
 includes any token) and `PATCH /api/v1/assistants/{id}` with `{"name":
-...}` and/or `{"status": "active" | "disabled"}` — a `disabled` Assistant's
+...}`, `{"status": "active" | "disabled"}` and/or `{"canTriage": true | false}` — a `disabled` Assistant's
 token stops authenticating immediately, without needing rotation.
 
-## The fixed capability set
+## What an Assistant can do
 
 An Assistant's token authenticates it, but that alone doesn't authorize
 every route — there is exactly one capability-enforcement point
-(`src/api/index.ts`), and it allows an Assistant through to only:
+(`src/api/index.ts`), and by default it allows an Assistant through to only:
 
 - `GET /api/v1/conversations` and `GET /api/v1/conversations/{id}` — the
   same read surface an Agent's UI uses, so a module can pull full thread
@@ -99,11 +101,32 @@ every route — there is exactly one capability-enforcement point
 - `POST /api/v1/conversations/{id}/notes` — leave an internal note.
 
 Every other route — including anything under `/api/v1/webhooks`,
-`/api/v1/assistants`, sending a reply, changing status/tags/assignee, or
+`/api/v1/assistants`, sending a reply, changing the assignee, or
 approving/discarding a draft — answers `403 forbidden` to an Assistant
-caller, even though the token itself is valid. There is no scopes system to
-configure this differently; a wider capability set waits for a real module
-that needs one.
+caller, even though the token itself is valid.
+
+### Letting an Assistant change tags and status
+
+A module that sorts incoming mail needs to write tags and status. An admin
+Agent can allow that for one Assistant by setting `canTriage`, either when
+creating it or later:
+
+```sh
+curl -X PATCH "$BASE_URL/api/v1/assistants/$ASSISTANT_ID" \
+  -H "Authorization: Bearer $HELPTHREAD_API_TOKEN" \
+  -H "X-Helpthread-Agent-Id: $ADMIN_AGENT_ID" \
+  -H "Content-Type: application/json" \
+  -d '{"canTriage": true}'
+```
+
+It adds exactly two routes, and takes effect on the next request:
+
+- `PUT /api/v1/conversations/{id}/tags`
+- `PATCH /api/v1/conversations/{id}` — status, including closing, marking as
+  spam, and snoozing.
+
+It is off unless an admin turns it on. Never give a module the deployment's
+service token to get around this: that token can do everything.
 
 Soft-deleted conversations are invisible to an Assistant exactly as they
 are to everyone else: a `404`, indistinguishable from never having existed.
