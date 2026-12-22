@@ -62,6 +62,7 @@ import type {
   DeployProvider,
   GetDeploymentStateInput,
   GetDeploymentStateResult,
+  GetProjectUrlInput,
   SetEnvVarsInput,
   UploadArtifactInput,
   UploadArtifactResult,
@@ -203,6 +204,11 @@ export function createLocalManualDeployProvider(
       const envPath = path.join(dir, '.env.local')
       await writeFile(envPath, `${lines.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 })
       await chmod(envPath, 0o600)
+    },
+
+    async getProjectUrl(input: GetProjectUrlInput): Promise<string | null> {
+      assertTeam(input.teamId)
+      return `file://${path.resolve(projectDir(input.projectId))}`
     },
 
     async deleteProject(input: DeleteProjectInput): Promise<void> {

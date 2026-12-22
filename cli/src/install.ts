@@ -9,7 +9,11 @@
  */
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { parseModuleConfig, safeExtract } from '../../src/modules/artifact/index.js'
+import {
+  parseModuleConfig,
+  releaseWrapperDir,
+  safeExtract,
+} from '../../src/modules/artifact/index.js'
 import type { InstallOptions } from './args.js'
 import {
   type CatalogModule,
@@ -231,7 +235,12 @@ async function installVerifiedArtifact({
   const destDir = options.dir ?? path.join(process.cwd(), mod.slug)
   deps.log(`6. Extracting to ${destDir}...`)
   prepareDestDir(fsImpl, destDir, options.force)
-  const written = await safeExtract(tarballBytes, destDir)
+  const written = await safeExtract(
+    tarballBytes,
+    destDir,
+    undefined,
+    releaseWrapperDir(verification.manifest.module, verification.manifest.semver),
+  )
   deps.log(`   Extracted ${written.length} file(s).`)
 
   deps.log('7. Reading module.config.json...')
@@ -257,7 +266,9 @@ async function installVerifiedArtifact({
 
   deps.log('')
   deps.log('8. Next step (this CLI does not run it for you):')
-  deps.log(`   cd ${path.relative(process.cwd(), destDir) || '.'} && vercel deploy --prebuilt`)
+  deps.log(
+    `   cd ${path.relative(process.cwd(), destDir) || '.'} && vercel deploy --prebuilt --prod`,
+  )
 }
 
 function prepareDestDir(fsImpl: typeof fs, destDir: string, force: boolean): void {

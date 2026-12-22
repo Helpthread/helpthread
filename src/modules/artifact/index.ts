@@ -14,6 +14,7 @@ export {
   MAX_PATH_LENGTH,
   MAX_SINGLE_FILE_BYTES,
   MAX_TOTAL_UNCOMPRESSED_BYTES,
+  releaseWrapperDir,
   safeExtract,
   sha256Hex,
   UnsafeArchiveError,

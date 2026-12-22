@@ -21,7 +21,7 @@
  * (see that file's doc comment) and to give an operator with no hosting
  * account at all a working fallback.
  *
- * ## Shape of the six operations
+ * ## Shape of the seven operations
  *
  * These mirror the natural lifecycle of getting a prebuilt module artifact
  * live on the operator's own infrastructure, in order:
@@ -37,7 +37,9 @@
  * 5. {@link DeployProvider.setEnvVars} — supply the module's declared
  *    config (`module.config.json`, `../artifact/module-config.ts`) before
  *    or after deployment, depending on the provider.
- * 6. {@link DeployProvider.deleteProject} — uninstall.
+ * 6. {@link DeployProvider.getProjectUrl} — the project's stable public
+ *    address, which is what gets registered to receive webhooks.
+ * 7. {@link DeployProvider.deleteProject} — uninstall.
  *
  * ## Async by construction (non-negotiable condition 3)
  *
@@ -102,7 +104,7 @@ export interface CreateDeploymentInput {
 
 export interface CreateDeploymentResult {
   deploymentId: string
-  /** The URL the deployment will be reachable at once ready. May not resolve yet — see {@link DeployProvider.getDeploymentState}. */
+  /** The URL of this ONE deployment. May not resolve yet, and may not be public — webhooks go to {@link DeployProvider.getProjectUrl} instead. */
   url: string
 }
 
@@ -133,6 +135,11 @@ export interface SetEnvVarsInput {
   vars: DeployEnvVar[]
 }
 
+export interface GetProjectUrlInput {
+  teamId: string
+  projectId: string
+}
+
 export interface DeleteProjectInput {
   teamId: string
   projectId: string
@@ -151,5 +158,11 @@ export interface DeployProvider {
   createDeployment(input: CreateDeploymentInput): Promise<CreateDeploymentResult>
   getDeploymentState(input: GetDeploymentStateInput): Promise<GetDeploymentStateResult>
   setEnvVars(input: SetEnvVarsInput): Promise<void>
+  /**
+   * The project's stable, publicly reachable base URL (no trailing slash), or
+   * `null` if it has none yet. Unlike a deployment's own `url`, this survives
+   * later deployments and is never behind the host's login wall.
+   */
+  getProjectUrl(input: GetProjectUrlInput): Promise<string | null>
   deleteProject(input: DeleteProjectInput): Promise<void>
 }

@@ -299,7 +299,7 @@ describe('createVercelDeployProvider — redirect refusal', () => {
   it('follows a single same-host redirect', async () => {
     const redirect = new Response(null, {
       status: 302,
-      headers: { Location: 'https://api.vercel.com/v10/projects?teamId=team_abc123&x=1' },
+      headers: { Location: 'https://api.vercel.com/v11/projects?teamId=team_abc123&x=1' },
     })
     const { fetchImpl } = mockFetch([redirect, jsonResponse({ id: 'prj_1' }, 200)])
     const provider = createVercelDeployProvider(baseConfig(fetchImpl))
@@ -309,11 +309,11 @@ describe('createVercelDeployProvider — redirect refusal', () => {
 
   it('refuses a same-host redirect to a path outside the allowlist (allowlist bypass via redirect)', async () => {
     // FIX (HIGH): assertAllowlisted originally ran once, against the path
-    // this adapter itself constructed (`/v10/projects`) — the redirect
+    // this adapter itself constructed (`/v11/projects`) — the redirect
     // branch then re-issued the identical POST, with the same team-admin
     // Authorization header, at whatever path the response's Location
     // pointed to, checking ONLY the hostname. A same-host redirect from
-    // `POST /v10/projects` to `/v1/teams/<team>/members` would have gone
+    // `POST /v11/projects` to `/v1/teams/<team>/members` would have gone
     // through unchecked and hit an endpoint the allowlist never approved.
     // The fix re-runs assertAllowlisted against the redirect TARGET's path
     // before the second request is issued.
@@ -353,13 +353,18 @@ describe('createVercelDeployProvider — full lifecycle against a mocked API', (
     const files: DeployFile[] = [
       { path: '.vercel/output/config.json', data: Buffer.from(JSON.stringify({ version: 3 })) },
       { path: '.vercel/output/static/index.html', data: Buffer.from('<html>hi</html>') },
+      // Shipped for auditing; must never reach Vercel.
+      { path: 'package.json', data: Buffer.from('{}') },
+      { path: 'api/hook.ts', data: Buffer.from('export default 1') },
     ]
     const { fetchImpl, calls } = mockFetch([
       jsonResponse({ id: 'prj_1' }), // createProject
       jsonResponse({}), // uploadArtifact file 1
       jsonResponse({}), // uploadArtifact file 2
       jsonResponse({ id: 'dpl_1', url: 'ht-module-x-abcd.vercel.app' }), // createDeployment
-      jsonResponse({ readyState: 'READY', url: 'ht-module-x-abcd.vercel.app' }), // getDeploymentState
+      jsonResponse({ readyState: 'READY', target: 'production', aliasAssigned: false }), // getDeploymentState, domain not attached yet
+      jsonResponse({ readyState: 'READY', target: 'production', aliasAssigned: true }), // getDeploymentState
+      jsonResponse({ domains: [{ name: 'ht-module-x.vercel.app', verified: true }] }), // getProjectUrl
       jsonResponse({}), // setEnvVars
       jsonResponse({}), // deleteProject
     ])
@@ -384,11 +389,12 @@ describe('createVercelDeployProvider — full lifecycle against a mocked API', (
     expect(deployment.deploymentId).toBe('dpl_1')
     expect(deployment.url).toBe('https://ht-module-x-abcd.vercel.app')
 
-    const state = await provider.getDeploymentState({
-      teamId: TEAM_ID,
-      deploymentId: deployment.deploymentId,
-    })
-    expect(state.state).toBe('ready')
+    const poll = { teamId: TEAM_ID, deploymentId: deployment.deploymentId }
+    expect((await provider.getDeploymentState(poll)).state).toBe('building')
+    expect((await provider.getDeploymentState(poll)).state).toBe('ready')
+    expect(await provider.getProjectUrl({ teamId: TEAM_ID, projectId: project.projectId })).toBe(
+      'https://ht-module-x.vercel.app',
+    )
 
     await provider.setEnvVars({
       teamId: TEAM_ID,
@@ -403,7 +409,13 @@ describe('createVercelDeployProvider — full lifecycle against a mocked API', (
     const deployCall = calls.find(
       (c) => c.url.includes('/v13/deployments') && c.init?.method === 'POST',
     )
+    expect(new URL(deployCall?.url ?? '').searchParams.get('prebuilt')).toBe('1')
     const deployBody = JSON.parse(deployCall?.init?.body as string)
+    expect(deployBody.name).toBeTruthy()
+    expect(deployBody.files.map((f: { file: string }) => f.file)).toEqual([
+      '.vercel/output/config.json',
+      '.vercel/output/static/index.html',
+    ])
     expect(deployBody.projectSettings).toEqual({
       buildCommand: null,
       installCommand: null,
@@ -440,6 +452,39 @@ describe('createVercelDeployProvider — full lifecycle against a mocked API', (
       deploymentId: deployment.deploymentId,
     })
     expect(state.url).toBe('https://httping-service-abcd.vercel.app')
+  })
+
+  it('reports a production deployment whose domain could not be attached as failed', async () => {
+    const { fetchImpl } = mockFetch([
+      jsonResponse({
+        readyState: 'READY',
+        target: 'production',
+        aliasAssigned: false,
+        aliasError: { code: 'x', message: 'y' },
+      }),
+    ])
+    const provider = createVercelDeployProvider(baseConfig(fetchImpl))
+    const state = await provider.getDeploymentState({ teamId: TEAM_ID, deploymentId: 'dpl_1' })
+    expect(state.state).toBe('error')
+  })
+
+  it('returns null while the project has no public domain', async () => {
+    const { fetchImpl } = mockFetch([jsonResponse({ domains: [] })])
+    const provider = createVercelDeployProvider(baseConfig(fetchImpl))
+    expect(await provider.getProjectUrl({ teamId: TEAM_ID, projectId: 'prj_1' })).toBeNull()
+  })
+
+  it('refuses an artifact with no prebuilt output rather than letting Vercel build its source', async () => {
+    const { fetchImpl, calls } = mockFetch([])
+    const provider = createVercelDeployProvider(baseConfig(fetchImpl))
+    await expect(
+      provider.uploadArtifact({
+        teamId: TEAM_ID,
+        projectId: 'prj_1',
+        files: [{ path: 'package.json', data: Buffer.from('{}') }],
+      }),
+    ).rejects.toThrow(HostileArtifactError)
+    expect(calls).toHaveLength(0)
   })
 
   it('refuses to deploy an artifact carrying its own build settings before any network call is made', async () => {
