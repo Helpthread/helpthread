@@ -264,6 +264,12 @@ describe('safeExtract: release wrapper directory', () => {
     expect(await extractedPaths(buildTarGz(wrapped), 'mod-2.0.0')).toContain('mod-1.0.0/src/a.ts')
   })
 
+  it('refuses a file where the directory should be, before writing anything', async () => {
+    const tar = buildTarGz([...wrapped, regularFile('mod-1.0.0', 'x')])
+    await expect(safeExtract(tar, destDir, undefined, 'mod-1.0.0')).rejects.toThrow(/is a file/)
+    expect(fs.readdirSync(destDir)).toEqual([])
+  })
+
   it('still refuses traversal hidden behind the wrapper', async () => {
     const tar = buildTarGz([regularFile('mod-1.0.0/../evil.txt', 'x')])
     await expect(safeExtract(tar, destDir, undefined, 'mod-1.0.0')).rejects.toThrow(
