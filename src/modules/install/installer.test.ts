@@ -793,7 +793,15 @@ describe('createModuleInstallHandler', () => {
     expect(await fixtures.webhookEndpoints.list()).toHaveLength(0)
   })
 
-  it('keeps polling a ready deployment whose project has no public address yet', async () => {
+  it.each([
+    ['has no public address yet', async () => null],
+    [
+      'address lookup fails',
+      async () => {
+        throw new Error('HTTP 503')
+      },
+    ],
+  ])('keeps polling a ready deployment whose project %s', async (_name, getProjectUrl) => {
     const fixtures = await freshFixtures()
     const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
     const { provider } = createFakeDeployProvider()
@@ -801,7 +809,7 @@ describe('createModuleInstallHandler', () => {
     const handler = createModuleInstallHandler(
       baseDeps(
         fixtures,
-        { ...provider, getProjectUrl: async () => null },
+        { ...provider, getProjectUrl },
         {
           enqueueInstallJob: async (job) => {
             enqueued.push(job)
@@ -1030,11 +1038,19 @@ describe('createModuleInstallHandler', () => {
         return fixtures.assistants.patch(id, patch)
       },
     }
-    const deps = baseDeps(fixtures, provider, { assistants: flakyAssistants })
+    const enqueued: ModuleInstallJob[] = []
+    const deps = baseDeps(fixtures, provider, {
+      assistants: flakyAssistants,
+      enqueueInstallJob: async (job) => {
+        enqueued.push(job)
+      },
+    })
+    // On the queue's last attempt, where a plain `retry` would be dropped.
     const result = await createModuleInstallHandler(deps)(
-      makeMessage({ installId: install.id, operatorEnvVars: {} }),
+      makeMessage({ installId: install.id, operatorEnvVars: {} }, INSTALL_MAX_ATTEMPTS),
     )
-    expect(result.kind).toBe('retry')
+    expect(result).toEqual({ kind: 'ack' })
+    expect(enqueued).toHaveLength(1)
 
     const afterFailedCleanup = await fixtures.installs.get(install.id)
     expect(afterFailedCleanup?.state).toBe('cleanup_pending')
@@ -1059,12 +1075,10 @@ describe('createModuleInstallHandler', () => {
       await fixtures.installs.release(install.id, reclaimed.install.leaseToken)
     }
 
-    // A later delivery retries the SAME cleanup — this time it succeeds —
+    // The fresh job retries the SAME cleanup — this time it succeeds —
     // and only THEN reaches the real terminal state.
     const recoveredDeps = baseDeps(fixtures, provider, { assistants: flakyAssistants })
-    const recovered = await createModuleInstallHandler(recoveredDeps)(
-      makeMessage({ installId: install.id, operatorEnvVars: {} }),
-    )
+    const recovered = await createModuleInstallHandler(recoveredDeps)(makeMessage(enqueued[0]))
     expect(recovered.kind).toBe('deadLetter')
     const final = await fixtures.installs.get(install.id)
     expect(final?.state).toBe('build_failed')

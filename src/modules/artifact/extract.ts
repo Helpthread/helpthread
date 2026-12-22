@@ -348,6 +348,12 @@ export async function safeExtract(
     wrapperPrefix !== undefined &&
     [...seenNames].every((name) => name === wrapperDir || name.startsWith(wrapperPrefix))
 
+  if (isWrapped && toWrite.some(({ name }) => name === wrapperDir)) {
+    throw new UnsafeArchiveError(
+      `archive entry '${wrapperDir}' is a file, not the release directory`,
+    )
+  }
+
   for (const { name, data } of toWrite) {
     const relativeName = isWrapped ? name.slice(wrapperPrefix.length) : name
     const fullPath = path.resolve(resolvedDest, relativeName)
