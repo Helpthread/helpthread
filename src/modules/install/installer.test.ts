@@ -775,20 +775,33 @@ describe('createModuleInstallHandler', () => {
   })
 
   it('retries an unreachable module, and only fails the install once attempts run out', async () => {
+    const enqueued: ModuleInstallJob[] = []
     const fixtures = await freshFixtures()
     const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
     const { provider } = createFakeDeployProvider()
     const handler = createModuleInstallHandler(
       baseDeps(fixtures, provider, {
         challenge: { send: async () => ({ status: 404, body: '' }) },
+        enqueueInstallJob: async (job) => {
+          enqueued.push(job)
+        },
       }),
     )
-    const job = { installId: install.id, operatorEnvVars: { THIRD_PARTY_KEY: 'x' } }
 
-    expect((await handler(makeMessage(job, 1))).kind).toBe('retry')
+    // Earlier steps used up the queue's attempts; the challenge still gets its own.
+    const first = makeMessage(
+      { installId: install.id, operatorEnvVars: { THIRD_PARTY_KEY: 'x' } },
+      INSTALL_MAX_ATTEMPTS,
+    )
+    expect(await handler(first)).toEqual({ kind: 'ack' })
+    for (let tries = 2; tries < INSTALL_MAX_ATTEMPTS; tries++) {
+      expect(await handler(makeMessage(enqueued[enqueued.length - 1]))).toEqual({ kind: 'ack' })
+    }
+    expect(enqueued).toHaveLength(INSTALL_MAX_ATTEMPTS - 1)
     expect((await fixtures.installs.get(install.id))?.state).toBe('bootstrap_pending')
 
-    expect((await handler(makeMessage(job, INSTALL_MAX_ATTEMPTS))).kind).toBe('deadLetter')
+    const last = await handler(makeMessage(enqueued[enqueued.length - 1]))
+    expect(last.kind).toBe('deadLetter')
     expect((await fixtures.installs.get(install.id))?.state).toBe('verification_failed')
     expect(await fixtures.webhookEndpoints.list()).toHaveLength(0)
   })
