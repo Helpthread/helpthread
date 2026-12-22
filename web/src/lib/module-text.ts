@@ -30,7 +30,8 @@ const STEPS: Record<string, string> = {
 
 const FAILURES: Record<string, string> = {
   vercel_connection_unavailable: 'The Vercel connection it started with is gone.',
-  project_name_conflict: 'Vercel already has a project with the name this install needs.',
+  project_name_conflict:
+    'Vercel already has a project with the name this install needs. Delete that project in Vercel yourself.',
   project_creation_failed: 'Vercel would not create the project.',
   artifact_download_failed: 'The marketplace would not provide the module.',
   artifact_identity_mismatch: 'The marketplace sent something other than the approved release.',
