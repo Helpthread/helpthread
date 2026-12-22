@@ -64,7 +64,7 @@
  * loudly rather than be silently reformatted.
  */
 
-import nodemailer from 'nodemailer'
+import nodemailer, { type SendMailOptions } from 'nodemailer'
 import type { EmailSender, EmailSendResult, OutboundEmail } from '../../email-sender.js'
 
 /**
@@ -74,7 +74,7 @@ import type { EmailSender, EmailSendResult, OutboundEmail } from '../../email-se
  * SMTP/network machinery involved.
  */
 export interface SmtpTransporter {
-  sendMail(mailOptions: nodemailer.SendMailOptions): Promise<{ messageId?: string }>
+  sendMail(mailOptions: SendMailOptions): Promise<{ messageId?: string }>
 }
 
 /** Options for {@link createSmtpEmailSender}. */

@@ -11,7 +11,7 @@
  * handing us a raw-MIME string to build ourselves).
  */
 
-import nodemailer from 'nodemailer'
+import nodemailer, { type SendMailOptions } from 'nodemailer'
 import { describe, expect, it, vi } from 'vitest'
 import type { OutboundEmail } from '../../email-sender.js'
 import { createSmtpEmailSender, type SmtpTransporter } from './sender.js'
@@ -31,7 +31,7 @@ const baseOptions = { host: 'smtp.example.test', port: 465, auth: { user: 'u', p
 
 describe('createSmtpEmailSender', () => {
   it('maps OutboundEmail onto the transporter verbatim, and returns the TRANSPORTER-reported id, never a copy of email.messageId', async () => {
-    const sendMail = vi.fn(async (_mailOptions: nodemailer.SendMailOptions) => ({
+    const sendMail = vi.fn(async (_mailOptions: SendMailOptions) => ({
       messageId: 'transporter-generated-id-999',
     }))
     const transporter: SmtpTransporter = { sendMail }
