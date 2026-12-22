@@ -149,7 +149,7 @@ import {
   releaseWrapperDir,
   safeExtract,
 } from '../artifact/index.js'
-import type { DeployFile, DeployProvider } from '../deploy/provider.js'
+import type { DeployFile, DeploymentState, DeployProvider } from '../deploy/provider.js'
 import { type VerifyEndpointPossessionDeps, verifyEndpointPossession } from './challenge.js'
 
 // --- job payload -------------------------------------------------------
@@ -856,7 +856,15 @@ async function failInstall(
   if (!result.ok) {
     return { kind: 'deadLetter', reason: reasonCode }
   }
-  return finalizeCleanup(deps, result.install)
+  const outcome = await finalizeCleanup(deps, result.install)
+  if (outcome.kind !== 'retry') return outcome
+  // Hand the rest of the cleanup to a fresh job. This one may be on its last
+  // attempt, and the module's access must still get turned off.
+  await deps.enqueueInstallJob(
+    { installId: install.id, settingsCiphertext: encryptSettings({}, deps.encryptionKey) },
+    outcome.backoffSeconds ?? 0,
+  )
+  return { kind: 'ack' }
 }
 
 /**
@@ -1339,18 +1347,21 @@ async function stepPollBuild(
   const renewal = await renewLeaseOrAbort(deps, install)
   if ('stop' in renewal) return { retry: renewal.stop }
 
-  const state = await provider.getDeploymentState({
-    teamId,
-    deploymentId: remoteDeploymentId,
-  })
-
   // The project's address, not the deployment's: Vercel puts individual
   // deployment URLs behind a login by default, so webhooks can't reach them.
-  // No address yet is just "not ready yet", and falls through to a re-poll.
-  const projectUrl =
-    state.state === 'ready'
-      ? await provider.getProjectUrl({ teamId, projectId: remoteProjectId })
-      : null
+  // No address yet is just "not ready yet", and falls through to a re-poll. So
+  // does a failed request, which must count against the poll ceiling: thrown,
+  // it would use up the queue's attempts and strand the install here.
+  let state: DeploymentState = 'building'
+  let projectUrl: string | null = null
+  try {
+    state = (await provider.getDeploymentState({ teamId, deploymentId: remoteDeploymentId })).state
+    if (state === 'ready') {
+      projectUrl = await provider.getProjectUrl({ teamId, projectId: remoteProjectId })
+    }
+  } catch {
+    // Polled again below.
+  }
   if (projectUrl !== null) {
     return tryTransition(
       deps.installs,
@@ -1360,13 +1371,13 @@ async function stepPollBuild(
       install.leaseToken,
       {
         detail: {
-          deploymentState: state.state,
+          deploymentState: state,
           webhookUrl: `${projectUrl}${MODULE_WEBHOOK_PATH}`,
         },
       },
     )
   }
-  if (state.state === 'error' || state.state === 'canceled') {
+  if (state === 'error' || state === 'canceled') {
     return {
       retry: await failInstall(deps, install, 'build_failed', 'build_failed_remote'),
     }
