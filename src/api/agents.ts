@@ -729,23 +729,25 @@ export async function handleInviteAccept(
 
 // --- Mailbox access (HT-54 follow-up; spec §3.4/§6) --------------------------
 //
-// All three admin-only, acting-Agent header required — the Permissions
-// screen's whole read/write surface. No self-service exception (unlike
-// `/agents/{id}` PATCH/password): mailbox grants are an admin-only
-// bookkeeping concern, spec §6 pins all three as "admin-only" with no self
-// carve-out.
+// The Permissions screen's whole read/write surface, acting-Agent header
+// required. Reading or changing GRANTS is admin-only with no self-service
+// exception (unlike `/agents/{id}` PATCH/password). The mailbox list itself is
+// open to every Agent, cut down to the mailboxes they have been given.
 
 // --- GET /api/v1/mailboxes ---------------------------------------------------
 
-/** `GET /api/v1/mailboxes` (spec §3.4/§6) — admin only. The full roster regardless of status (a `MailboxStore.listMailboxes` unfiltered read) — the Permissions screen renders checkboxes for disconnected mailboxes too. */
+/** `GET /api/v1/mailboxes` (spec §3.4/§6). An admin gets the full roster regardless of status (a `MailboxStore.listMailboxes` unfiltered read) — the Permissions screen renders checkboxes for disconnected mailboxes too. Any other Agent gets the mailboxes they have been given, which is what they can start a conversation from. */
 export async function handleListMailboxes(
   actingAgent: AgentRecord | null,
-  deps: Pick<AgentsHandlerDeps, 'mailboxStore'>,
+  deps: Pick<AgentsHandlerDeps, 'mailboxStore' | 'store'>,
 ): Promise<Response> {
   if (actingAgent === null) return UNAUTHORIZED()
-  if (actingAgent.role !== 'admin') return apiError(403, 'forbidden', 'Admin role required.')
 
-  const mailboxes = await deps.mailboxStore.listMailboxes()
+  let mailboxes = await deps.mailboxStore.listMailboxes()
+  if (actingAgent.role !== 'admin') {
+    const granted = await deps.store.listAgentMailboxIds(actingAgent.id)
+    mailboxes = mailboxes.filter((mailbox) => granted?.includes(mailbox.id))
+  }
   return json(200, { mailboxes: mailboxes.map(toMailboxJson) })
 }
 

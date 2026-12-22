@@ -40,7 +40,6 @@ import { useStarred } from '../lib/starred'
 import { DropdownMenu } from './ds/core/DropdownMenu'
 import { MenuItem } from './ds/core/MenuItem'
 import { FolderItem } from './ds/inbox/FolderItem'
-import { useToast } from './Toaster'
 
 function FolderIcon({ path }: { path: string }) {
   return (
@@ -99,7 +98,6 @@ export function FolderNav({
 }) {
   const router = useRouter()
   const pathname = usePathname()
-  const showToast = useToast()
   const { starredIds } = useStarred()
   const drafts = useDrafts()
   const [gearOpen, setGearOpen] = useState(false)
@@ -234,12 +232,7 @@ export function FolderNav({
         <button
           type="button"
           title="New message"
-          onClick={() =>
-            showToast({
-              title: "New message isn't wired yet",
-              detail: "Designed for v1 — the outbound-new endpoint is spec'd, not in the mock.",
-            })
-          }
+          onClick={() => router.push('/new')}
           style={{
             flex: 1,
             display: 'flex',

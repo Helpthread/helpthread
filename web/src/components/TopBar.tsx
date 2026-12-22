@@ -156,7 +156,10 @@ export function TopBar({
     })
   }
 
-  const mailboxActive = pathname.startsWith('/inbox') || pathname.startsWith('/conversations')
+  const mailboxActive =
+    pathname.startsWith('/inbox') ||
+    pathname.startsWith('/conversations') ||
+    pathname.startsWith('/new')
 
   return (
     <header

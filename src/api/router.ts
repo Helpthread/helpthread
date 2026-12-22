@@ -50,10 +50,10 @@ const CUSTOMER_CONVERSATION_REPLIES: RouteDef = {
   methods: ['POST'],
 }
 
-/** `/api/v1/conversations` — list only (spec §3a); no customer-create in v1. */
+/** `/api/v1/conversations` — list (spec §3a), or an Agent starting one (spec §4j). */
 const CONVERSATIONS_LIST: RouteDef = {
   pattern: /^\/api\/v1\/conversations$/,
-  methods: ['GET'],
+  methods: ['GET', 'POST'],
 }
 
 /** `/api/v1/conversations/{id}` — get (spec §3b), status patch (spec §4b), and soft delete (spec §4d, v1.1). */
@@ -417,6 +417,7 @@ export type RouteMatch =
   | { kind: 'customer-conversation-get'; id: string }
   | { kind: 'customer-conversation-reply'; id: string }
   | { kind: 'conversations-list' }
+  | { kind: 'conversation-create' }
   | { kind: 'conversation-item'; id: string }
   | { kind: 'conversation-patch'; id: string }
   | { kind: 'conversation-delete'; id: string }
@@ -577,7 +578,7 @@ export function matchRoute(method: string, pathname: string): RouteMatch {
       return { kind: 'customer-conversation-reply', id: match.groups?.id ?? '' }
     }
     if (route === CONVERSATIONS_LIST) {
-      return { kind: 'conversations-list' }
+      return method === 'POST' ? { kind: 'conversation-create' } : { kind: 'conversations-list' }
     }
     if (route === GMAIL_CONNECT) {
       return { kind: 'gmail-connect' }

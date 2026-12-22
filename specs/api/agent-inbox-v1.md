@@ -472,6 +472,31 @@ cross-mailbox `{replyId}`.
 Writes are admin-only in v1; a future increment may relax authoring to any Agent. `GET` is
 open to every Agent so the picker works regardless of who authored the library.
 
+### 4j. `POST /api/v1/conversations` — start a conversation (v1.1)
+
+An Agent writes to a customer first. Needs the acting-Agent header (`401` without it) and an
+`Idempotency-Key`, under the same rules as §4a.
+
+Body: `{ mailboxId, to, subject, text, html?, thenSetStatus? }`
+
+- `mailboxId`: a connected mailbox the Agent has access to. The message is sent from it.
+- `to`: one email address, which becomes the conversation's customer. Not one of the
+  deployment's own mailboxes.
+- `subject`: one line, 1 to 255 characters. Sent as written, with no `Re:`.
+- `text`, `html`, `thenSetStatus`: as in §4a.
+
+`201 { conversationId, number, thread: ThreadView }`. The conversation is assigned to the
+Agent who started it. The message is sent the way a reply is, with the reply token in both
+`Message-ID` and `References`, so the customer's answer lands in the same conversation.
+
+- If the provider refuses the message the answer is still `201`, with
+  `thread.deliveryStatus` not `'sent'`: the conversation exists and holds the failed message.
+- Repeating a request with the same key and Agent returns the first conversation. It sends
+  again only if the first attempt was not delivered. It never starts a second one.
+- `409 retry_in_progress` as in §4a. `400 validation_failed` for anything invalid, with
+  nothing stored or sent. `502 send_failed` when the mailbox is not set up to send, also with
+  nothing stored.
+
 ## 5. Security notes
 
 - **`bodyHtml` is untrusted and unsanitized.** The parser stores inbound HTML verbatim,

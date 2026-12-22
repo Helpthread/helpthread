@@ -113,7 +113,7 @@ const CRITICAL_BANNER_STYLE: CSSProperties = {
 
 /** Plain borderless icon buttons on the format-toolbar row — the design has
  *  no grey pill/segmented group around them, just hover feedback. */
-const FORMAT_BUTTON_STYLE: CSSProperties = {
+export const FORMAT_BUTTON_STYLE: CSSProperties = {
   width: 26,
   height: 26,
   display: 'inline-flex',
@@ -128,15 +128,15 @@ const FORMAT_BUTTON_STYLE: CSSProperties = {
   cursor: 'pointer',
 }
 
-function onFormatButtonHover(event: { currentTarget: HTMLElement }): void {
+export function onFormatButtonHover(event: { currentTarget: HTMLElement }): void {
   event.currentTarget.style.background = 'var(--ht-surface-2)'
 }
 
-function onFormatButtonUnhover(event: { currentTarget: HTMLElement }): void {
+export function onFormatButtonUnhover(event: { currentTarget: HTMLElement }): void {
   event.currentTarget.style.background = 'none'
 }
 
-const CONTENT_EDITABLE_STYLE: CSSProperties = {
+export const CONTENT_EDITABLE_STYLE: CSSProperties = {
   minHeight: 84,
   outline: 'none',
   fontSize: 14,
@@ -402,7 +402,7 @@ function ChevronRightIcon() {
   )
 }
 
-function BulletListIcon() {
+export function BulletListIcon() {
   return (
     <svg
       width="14"
@@ -425,7 +425,7 @@ function BulletListIcon() {
   )
 }
 
-function LinkIcon() {
+export function LinkIcon() {
   return (
     <svg
       width="14"

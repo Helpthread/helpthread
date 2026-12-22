@@ -1205,12 +1205,23 @@ describe('Agents & Authentication API', () => {
       ])
     })
 
-    it('403s for a non-admin', async () => {
-      const { api, agentStore } = await freshApi()
+    it('gives a non-admin only the mailboxes they have been given', async () => {
+      const { api, agentStore, mailboxStore } = await freshApi()
       const nonAdmin = await createActiveAgent(agentStore, { email: 'mbnonadmin1@example.test' })
+      const granted = await mailboxStore.upsertConnectedMailbox({
+        address: 'granted@example.test',
+        provider: 'gmail',
+      })
+      await mailboxStore.upsertConnectedMailbox({
+        address: 'other@example.test',
+        provider: 'gmail',
+      })
+      await agentStore.replaceAgentMailboxAccess(nonAdmin.id, [granted.id])
 
       const res = await api(req('GET', '/api/v1/mailboxes', { agentId: nonAdmin.id }))
-      expect(res.status).toBe(403)
+      expect(res.status).toBe(200)
+      const { mailboxes } = (await res.json()) as { mailboxes: { address: string }[] }
+      expect(mailboxes.map((mailbox) => mailbox.address)).toEqual(['granted@example.test'])
     })
 
     it('401s without the acting-Agent header', async () => {

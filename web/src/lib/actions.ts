@@ -28,6 +28,7 @@ import {
   type ConversationFolder,
   type ConversationStatus,
   type ConversationSummary,
+  createConversation,
   deleteConversation,
   listConversations,
   postNote,
@@ -82,6 +83,27 @@ export async function sendReplyAction(
     revalidatePath(`/conversations/${conversationId}`)
     revalidatePath('/inbox/[folder]', 'page')
     return { ok: true }
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { ok: false, code: error.code, message: error.message }
+    }
+    return { ok: false, code: 'network', message: 'Could not reach the server.' }
+  }
+}
+
+/** Start a conversation (spec §4j). `delivered` is false when the conversation was created but the provider refused the message. */
+export async function startConversationAction(
+  input: { mailboxId: string; to: string; subject: string; text: string; html?: string },
+  idempotencyKey: string,
+): Promise<
+  | { ok: true; conversationId: string; delivered: boolean }
+  | { ok: false; code?: string; message?: string }
+> {
+  if (!(await hasValidSession())) return { ...UNAUTHORIZED_RESULT, ok: false }
+  try {
+    const { conversationId, thread } = await createConversation(input, idempotencyKey)
+    revalidatePath('/inbox/[folder]', 'page')
+    return { ok: true, conversationId, delivered: thread.deliveryStatus === 'sent' }
   } catch (error) {
     if (error instanceof ApiError) {
       return { ok: false, code: error.code, message: error.message }

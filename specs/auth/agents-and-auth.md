@@ -336,10 +336,11 @@ throughout, extensible without breaking clients.
   the Agent is `active`, affect zero rows and are rejected, so the token cannot set a
   password twice. Returns the Agent; the web then mints the session.
 
-**Mailbox access** (§3.4, all admin-only; the acting-Agent header is required)
+**Mailbox access** (§3.4, admin-only except where noted; the acting-Agent header is required)
 
 - **`GET /api/v1/mailboxes`** → `{ mailboxes: [{ id, address, status }] }` — the roster the
-  Permissions screen renders checkboxes from.
+  Permissions screen renders checkboxes from. Open to every Agent: a non-admin gets only
+  the mailboxes they have been given, which are the ones they can start a conversation from.
 - **`GET /api/v1/agents/{id}/mailboxes`** → `{ mailboxIds: string[] }` — the target Agent's
   raw grants (returned as stored even for admin targets; the UI shows admins the
   implicit-access note instead of checkboxes).

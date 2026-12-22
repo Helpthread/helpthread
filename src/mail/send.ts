@@ -161,7 +161,12 @@
 
 import { randomUUID } from 'node:crypto'
 import type { EmailSender } from '../providers/index.js'
-import type { ConversationStore, SendEnvelope, StoredThread } from '../store/conversations.js'
+import type {
+  ConversationStart,
+  ConversationStore,
+  SendEnvelope,
+  StoredThread,
+} from '../store/conversations.js'
 import type { InboundDeliveryStore } from '../store/inbound-deliveries.js'
 import type { MailboxStore } from '../store/mailboxes.js'
 import { injectTrackingPixel, mintViewToken, pixelUrlFor } from './open-tracking.js'
@@ -319,6 +324,13 @@ export interface SendReplyInput {
    * existed.
    */
   thenSetStatus?: 'closed' | 'pending'
+  /**
+   * This is the first message of a conversation an Agent is starting, not a
+   * reply: create the conversation under `conversationId` along with it
+   * (`ConversationStore.appendThread`'s `options.startConversation`). Nothing
+   * about minting, sending or retrying differs.
+   */
+  startConversation?: ConversationStart
 }
 
 /**
@@ -443,7 +455,7 @@ export async function sendReply(
       sendEnvelope,
       authorAgentId: input.authorAgentId ?? null,
     },
-    input.thenSetStatus !== undefined ? { thenSetStatus: input.thenSetStatus } : undefined,
+    { thenSetStatus: input.thenSetStatus, startConversation: input.startConversation },
   )
 
   if (!appended.ok) {

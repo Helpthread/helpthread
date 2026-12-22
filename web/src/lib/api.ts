@@ -310,6 +310,19 @@ export function postReply(
   })
 }
 
+/** `POST /api/v1/conversations` (spec §4j) — an Agent writes to a customer first. Same `Idempotency-Key` rules as {@link postReply}. */
+export function createConversation(
+  input: { mailboxId: string; to: string; subject: string; text: string; html?: string },
+  idempotencyKey: string,
+): Promise<{ conversationId: string; number: number; thread: ThreadView }> {
+  return request('/api/v1/conversations', {
+    method: 'POST',
+    body: input,
+    headers: { 'Idempotency-Key': idempotencyKey },
+    actingAgent: true,
+  })
+}
+
 export function setStatus(id: string, status: ConversationStatus): Promise<ConversationSummary> {
   return request(`/api/v1/conversations/${segment(id)}`, { method: 'PATCH', body: { status } })
 }
@@ -440,9 +453,9 @@ export function acceptInvite(token: string, password: string): Promise<{ agent: 
 }
 
 // --- Mailbox access (HT-54; specs/auth/agents-and-auth.md §6 "Mailbox access") ---
-// All admin-only (engine-enforced); the acting-Agent header is required on every call.
+// Admin-only (engine-enforced) except the mailbox list itself; the acting-Agent header is required on every call.
 
-/** `GET /api/v1/mailboxes` — the roster the Permissions screen renders checkboxes from. */
+/** `GET /api/v1/mailboxes` — every mailbox for an admin, and only the ones they have been given for anyone else. */
 export async function listMailboxes(): Promise<MailboxSummary[]> {
   const { mailboxes } = await request<{ mailboxes: MailboxSummary[] }>('/api/v1/mailboxes', {
     actingAgent: true,
