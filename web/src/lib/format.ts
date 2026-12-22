@@ -73,6 +73,18 @@ export function messageTime(iso: string, now: Date = new Date()): string {
   return shortDate(iso, now)
 }
 
+/** "Tue, Mar 3 at 8:00 AM" — when a snoozed conversation comes back. */
+export function wakeTime(iso: string): string {
+  const then = new Date(iso)
+  const day = then.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  })
+  const time = then.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+  return `${day} at ${time}`
+}
+
 /** "412 B" / "3.4 KB" / "1.2 MB" — one decimal below 10 of a unit, none at
  *  or above (matches the tabular-numeral brevity the design system's
  *  other formatters use). Used for HT-46 inbound attachment sizes. */

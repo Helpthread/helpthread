@@ -35,6 +35,7 @@ import {
   putAssignee,
   putTags,
   setStatus,
+  snoozeConversation,
 } from './api'
 import { SESSION_COOKIE_NAME, verifySessionCookie } from './session'
 
@@ -75,10 +76,11 @@ export async function sendReplyAction(
   text: string,
   idempotencyKey: string,
   html?: string,
+  thenSetStatus?: 'closed',
 ): Promise<ActionResult> {
   if (!(await hasValidSession())) return UNAUTHORIZED_RESULT
   try {
-    await postReply(conversationId, { text, html }, idempotencyKey)
+    await postReply(conversationId, { text, html, thenSetStatus }, idempotencyKey)
     revalidatePath(`/conversations/${conversationId}`)
     revalidatePath('/inbox/[folder]', 'page')
     return { ok: true }
@@ -113,6 +115,25 @@ export async function setStatusAction(
   if (!(await hasValidSession())) return UNAUTHORIZED_RESULT
   try {
     await setStatus(conversationId, status)
+    revalidatePath(`/conversations/${conversationId}`)
+    revalidatePath('/inbox/[folder]', 'page')
+    return { ok: true }
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { ok: false, code: error.code, message: error.message }
+    }
+    return { ok: false, code: 'network', message: 'Could not reach the server.' }
+  }
+}
+
+/** Snooze until an ISO-8601 time, when the conversation returns to active. */
+export async function snoozeAction(
+  conversationId: string,
+  snoozedUntil: string,
+): Promise<ActionResult> {
+  if (!(await hasValidSession())) return UNAUTHORIZED_RESULT
+  try {
+    await snoozeConversation(conversationId, snoozedUntil)
     revalidatePath(`/conversations/${conversationId}`)
     revalidatePath('/inbox/[folder]', 'page')
     return { ok: true }
