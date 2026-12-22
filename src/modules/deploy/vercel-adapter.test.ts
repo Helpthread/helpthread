@@ -405,6 +405,11 @@ describe('createVercelDeployProvider — full lifecycle against a mocked API', (
 
     await provider.deleteProject({ teamId: TEAM_ID, projectId: project.projectId })
 
+    // Without upsert, retrying a half-finished upload fails on every variable
+    // the first attempt already set.
+    const envCall = calls.find((c) => c.url.includes('/env'))
+    expect(new URL(envCall?.url ?? '').searchParams.get('upsert')).toBe('true')
+
     // createDeployment must never let a build run, regardless of anything
     // an artifact or a Vercel default might otherwise imply.
     const deployCall = calls.find(
