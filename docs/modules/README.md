@@ -93,3 +93,5 @@ Each of these waits for a real module that needs it.
   activated.
 - **[hosting-and-license.md](./hosting-and-license.md)** — connecting the Vercel
   team and marketplace license key that Helpthread installs modules with.
+- **[installing.md](./installing.md)** — browsing the marketplace, and
+  installing, following and removing a module.

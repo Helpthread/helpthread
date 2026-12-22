@@ -16,6 +16,7 @@ import type { Keyring } from '../mail/reply-token.js'
 import type { VercelConnectionCheck } from '../modules/deploy/vercel-adapter.js'
 import type { AgentRecord } from '../store/agents.js'
 import { recordModuleAdminEvent } from '../store/module-admin-events.js'
+import type { ModuleInstallState } from '../store/module-installs.js'
 import {
   type LicenseDisplayInfo,
   MIN_LICENSE_KEY_LENGTH,
@@ -23,6 +24,7 @@ import {
 } from '../store/module-license.js'
 import type { VercelConnectionRecord, VercelConnectionStore } from '../store/vercel-connection.js'
 import type { WebAuthnStore } from '../store/webauthn.js'
+import type { ModuleInstallsApiDeps } from './module-installs.js'
 import { apiError, json, noContent } from './responses.js'
 
 /** Dependencies every handler in this module needs. */
@@ -30,6 +32,7 @@ export interface ModulesApiDeps {
   db: Db
   connections: VercelConnectionStore
   license: ModuleLicenseStore
+  installs: ModuleInstallsApiDeps
   stepUp: { store: Pick<WebAuthnStore, 'consumeStepUpToken'>; keyring: Keyring }
   /** Asks Vercel whether `token` can really reach `teamId`, before either is stored. */
   checkVercelConnection(input: { teamId: string; token: string }): Promise<VercelConnectionCheck>
@@ -43,9 +46,10 @@ export const MODULE_OPERATIONS = {
   removeLicense: 'modules.license.remove',
 } as const
 
-const UNAUTHORIZED = () => apiError(401, 'unauthorized', 'Missing or invalid Agent identity.')
-const ADMIN_REQUIRED = () => apiError(403, 'forbidden', 'Admin role required.')
-const STEP_UP_REQUIRED = () =>
+export const UNAUTHORIZED = () =>
+  apiError(401, 'unauthorized', 'Missing or invalid Agent identity.')
+export const ADMIN_REQUIRED = () => apiError(403, 'forbidden', 'Admin role required.')
+export const STEP_UP_REQUIRED = () =>
   apiError(401, 'step_up_required', 'Confirm it is you, then try again.')
 
 /** Vercel's team ids, e.g. `team_a1B2c3`. Team slugs are refused: a slug can be reassigned to another team. */
@@ -68,12 +72,14 @@ function validateCredential(raw: unknown, minLength: number): string | null {
 type Authorized = {
   agent: AgentRecord
   body: Record<string, unknown>
+  /** Unique to this one confirmation. */
+  stepUpNonce: string
   /** Spend the step-up token. Call right before the write: `false` means it was already used. */
   consumeStepUp(): Promise<boolean>
 }
 
 /** The checks every change shares: an admin, a JSON body, and a step-up token for `operation`. */
-async function authorizeChange(
+export async function authorizeChange(
   actingAgent: AgentRecord | null,
   request: Request,
   operation: string,
@@ -103,6 +109,7 @@ async function authorizeChange(
   return {
     agent: actingAgent,
     body,
+    stepUpNonce: stepUp.nonce,
     consumeStepUp: () => deps.stepUp.store.consumeStepUpToken(stepUp.nonce),
   }
 }
@@ -148,6 +155,27 @@ export async function handleGetModuleSetup(
   })
 }
 
+/** States that need no hosting connection: running, or finished one way or another. */
+const SETTLED_STATES: ReadonlySet<ModuleInstallState> = new Set([
+  'active',
+  'build_failed',
+  'verification_failed',
+  'cleanup_required',
+  'abandoned',
+])
+
+/** An install in progress uses the connection it started with, so taking that away would break it. */
+async function refuseWhileInstalling(deps: ModulesApiDeps): Promise<Response | null> {
+  const installs = await deps.installs.store.list()
+  return installs.every((install) => SETTLED_STATES.has(install.state))
+    ? null
+    : apiError(
+        409,
+        'install_in_progress',
+        'A module is being installed or removed. Wait for it to finish, or remove it, first.',
+      )
+}
+
 // --- /api/v1/modules/hosting ----------------------------------------------
 
 /** `PUT /api/v1/modules/hosting`: connect a Vercel team, replacing any current connection. Body: `teamId`, `token`, `stepUpToken`. */
@@ -169,6 +197,8 @@ export async function handlePutModuleHosting(
     )
   }
 
+  const busy = await refuseWhileInstalling(deps)
+  if (busy !== null) return busy
   const check = await deps.checkVercelConnection({ teamId, token })
   if (check === 'rejected') {
     return apiError(400, 'hosting_rejected', 'Vercel did not accept this token for this team.')
@@ -209,6 +239,8 @@ export async function handleDeleteModuleHosting(
     deps,
   )
   if (auth instanceof Response) return auth
+  const busy = await refuseWhileInstalling(deps)
+  if (busy !== null) return busy
   if (!(await auth.consumeStepUp())) return STEP_UP_REQUIRED()
 
   await deps.db.transaction(async (tx) => {

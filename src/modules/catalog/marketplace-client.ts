@@ -489,7 +489,7 @@ export async function downloadVerifiedArtifact(
     }
   }
   const catalogVersion = catalogModule.versions.find((v) => v.version === version)
-  if (!catalogVersion) {
+  if (!catalogVersion || catalogVersion.yanked === true) {
     return {
       ok: false,
       code: 'version-not-found',

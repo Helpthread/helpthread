@@ -497,4 +497,16 @@ describe('downloadVerifiedArtifact', () => {
     )
     expect(result).toMatchObject({ ok: false, code: 'version-not-found' })
   })
+  it('refuses a version the marketplace has withdrawn', async () => {
+    const { module, trustStore } = setup()
+    module.versions[0].yanked = true
+    const fetch = fakeFetch({
+      [FEED_URL]: () => ({ status: 200, body: JSON.stringify(feedWith(module)) }),
+    })
+    const result = await downloadVerifiedArtifact(
+      { slug: 'fixture-module', version: module.versions[0].version },
+      { fetch, getLicenseKey: async () => 'k', trustStore },
+    )
+    expect(result).toMatchObject({ ok: false, code: 'version-not-found' })
+  })
 })

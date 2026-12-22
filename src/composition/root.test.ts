@@ -17,8 +17,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Db, Row, SqlValue } from '../db/client.js'
 import { createPgliteDb } from '../db/client.js'
 import { migrate } from '../db/migrate.js'
+import { MODULE_INSTALL_TOPIC } from '../modules/install/installer.js'
+import { createPostgresQueue } from '../providers/adapters/postgres-queue/index.js'
 import type { BlobStore } from '../providers/index.js'
 import { createAgentStore } from '../store/agents.js'
+import { createModuleInstallStore } from '../store/module-installs.js'
+import { createVercelConnectionStore } from '../store/vercel-connection.js'
 import type { AppConfig } from './config.js'
 import { buildApp } from './root.js'
 
@@ -118,6 +122,43 @@ describe('buildApp — end-to-end wiring over PGlite', () => {
     const body = (await res.json()) as { ok: boolean; report: { claimed: number } }
     expect(body.ok).toBe(true)
     expect(body.report.claimed).toBe(0)
+  })
+
+  it('runs a queued module removal through the real installer when module keys are configured', async () => {
+    const modules = { vercelTokenKey: Buffer.alloc(32, 6), licenseKey: Buffer.alloc(32, 7) }
+    const agentId = await adminAgentId()
+    const connection = await createVercelConnectionStore(db, modules.vercelTokenKey).connect({
+      teamId: 'team_x',
+      token: 't',
+      tokenFingerprint: 'f',
+      connectedByAgentId: agentId,
+    })
+    const install = await createModuleInstallStore(db).create({
+      idempotencyKey: 'k',
+      moduleSlug: 'draft-assistant',
+      entitlementId: 'e',
+      domain: 'd',
+      vercelConnectionId: connection.id,
+      desiredReleaseVersion: '1.0.0',
+      artifactDigest: 'a',
+      manifestKeyId: 'k',
+    })
+    await createPostgresQueue(db).enqueue(MODULE_INSTALL_TOPIC, {
+      installId: install.id,
+      settingsCiphertext: '',
+      removedByAgentId: agentId,
+    })
+    const withModules = await buildApp(
+      { ...testConfig(), modules },
+      { db, blobStore: fakeBlobStore() },
+    )
+    const res = await withModules(
+      new Request(`${ORIGIN}/api/v1/internal/queue/drain`, {
+        headers: { Authorization: `Bearer ${CRON_SECRET}` },
+      }),
+    )
+    expect(res.status).toBe(200)
+    expect((await createModuleInstallStore(db).get(install.id))?.state).toBe('abandoned')
   })
 
   it('drives the watch-maintenance cron endpoint: authenticated GET → 200 report (0 active mailboxes)', async () => {

@@ -2257,6 +2257,19 @@ ALTER TABLE module_admin_events ENABLE ROW LEVEL SECURITY;
 `
 
 /**
+ * Migration 052 — at most one live install per module, so two admins (or two
+ * clicks) can't leave two copies answering the same events. The excluded states
+ * match `VACANT_INSTALL_STATES` in `src/store/module-installs.ts`. Safe on
+ * existing data: nothing could create an install before this release.
+ */
+const MIGRATION_052_MODULE_INSTALLS_ONE_LIVE = `
+CREATE UNIQUE INDEX module_installs_one_live ON module_installs (module_slug)
+  WHERE state NOT IN (
+    'build_failed', 'verification_failed', 'cleanup_required', 'cleanup_pending', 'abandoned'
+  );
+`
+
+/**
  * Every migration, in the order they must apply. `id` is the sole ordering
  * key (ascending) — array position is not relied upon, so re-sorting this
  * array by accident is harmless. Exported (read-only) so
@@ -2445,6 +2458,11 @@ export const MIGRATIONS: readonly Migration[] = [
     id: 51,
     name: 'module_setup',
     sql: MIGRATION_051_MODULE_SETUP,
+  },
+  {
+    id: 52,
+    name: 'module_installs_one_live',
+    sql: MIGRATION_052_MODULE_INSTALLS_ONE_LIVE,
   },
 ]
 

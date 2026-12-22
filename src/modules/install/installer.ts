@@ -158,6 +158,9 @@ import { type VerifyEndpointPossessionDeps, verifyEndpointPossession } from './c
 export interface ModuleInstallJob {
   installId: string
   /**
+   * From {@link encryptSettings}. A queue row is ordinary database content, so
+   * the third-party keys an operator types in are never put there in the clear.
+   *
    * Operator-typed values for this module's `operator-managed`
    * `module.config.json` env vars (`../artifact/module-config.ts`), keyed
    * by var name — supplied by whatever admin flow enqueued this job
@@ -167,7 +170,9 @@ export interface ModuleInstallJob {
    * on an UPDATE is treated as drift and refuses the job (see
    * {@link stepCheckConfigDrift}).
    */
-  operatorEnvVars: Record<string, string>
+  settingsCiphertext: string
+  /** Set when an admin asked to remove this install, whatever state it is in: which Agent. See {@link stepRemove}. */
+  removedByAgentId?: string
   /** `true` when the admin agreed to let this module change tags and status. A module that declares it needs that is refused without it. */
   allowTriage?: boolean
   /**
@@ -185,6 +190,18 @@ export interface ModuleInstallJob {
    * delivery that ever reaches `build_pending`.
    */
   buildPollAttempts?: number
+}
+
+/** The queue topic {@link createModuleInstallHandler} is registered under. */
+export const MODULE_INSTALL_TOPIC = 'module.install'
+
+/** Encrypt operator-typed settings for {@link ModuleInstallJob.settingsCiphertext}, with the handler's own `encryptionKey`. */
+export function encryptSettings(settings: Record<string, string>, key: Buffer): string {
+  return Buffer.from(encrypt(JSON.stringify(settings), key)).toString('base64')
+}
+
+function decryptSettings(job: ModuleInstallJob, key: Buffer): Record<string, string> {
+  return JSON.parse(decrypt(Buffer.from(job.settingsCiphertext, 'base64'), key))
 }
 
 // --- dependencies --------------------------------------------------------
@@ -629,6 +646,10 @@ export type InstallFailureReasonCode =
   | 'endpoint_challenge_failed'
   | 'webhook_url_collision'
   | 'invariant_violation'
+  | 'removed_by_admin'
+
+/** Where `cleanup_pending` can lead: a failure, or `abandoned` for an install an admin removed. */
+type CleanupTargetState = 'build_failed' | 'verification_failed' | 'cleanup_required' | 'abandoned'
 
 /**
  * Read back the reason-code/target-state a {@link failInstall} call
@@ -644,7 +665,7 @@ async function loadCleanupTarget(
   installId: string,
 ): Promise<{
   reasonCode: InstallFailureReasonCode
-  targetState: 'build_failed' | 'verification_failed' | 'cleanup_required'
+  targetState: CleanupTargetState
 }> {
   const events = await installs.listEvents(installId)
   const event = [...events].reverse().find((e) => e.toState === 'cleanup_pending')
@@ -655,7 +676,7 @@ async function loadCleanupTarget(
   }
   const detail = event.detail as {
     reasonCode: InstallFailureReasonCode
-    targetState: 'build_failed' | 'verification_failed' | 'cleanup_required'
+    targetState: CleanupTargetState
   }
   return detail
 }
@@ -688,9 +709,11 @@ async function finalizeCleanup(
 ): Promise<QueueHandlerResult> {
   const { reasonCode, targetState } = await loadCleanupTarget(deps.installs, install.id)
 
+  let projectDeleted: boolean | undefined
   try {
     await revokeIssuedCredentials(deps, install.id)
     await disableRecordedEndpoint(deps, install.id)
+    if (targetState === 'abandoned') projectDeleted = await deleteRemoteProject(deps, install)
   } catch {
     // Release before retrying. The handler's outer `finally` releases with
     // the token it read at entry, which the `cleanup_pending` transition
@@ -712,7 +735,7 @@ async function finalizeCleanup(
     targetState,
     install.leaseToken,
     {
-      detail: { reasonCode },
+      detail: { reasonCode, projectDeleted },
       // The recovery need this row exists for is over the instant the
       // install is genuinely terminal — see migration 032's doc comment.
       deleteCredentialEscrow: true,
@@ -721,7 +744,53 @@ async function finalizeCleanup(
   if (result.ok) {
     await deps.installs.release(install.id, result.install.leaseToken).catch(() => {})
   }
-  return { kind: 'deadLetter', reason: reasonCode }
+  return targetState === 'abandoned' ? { kind: 'ack' } : { kind: 'deadLetter', reason: reasonCode }
+}
+
+/**
+ * Delete the hosting project of an install being removed. A replaced token for
+ * the same team still can. `false` when that team is no longer connected, so
+ * the operator has to delete the project.
+ */
+async function deleteRemoteProject(
+  deps: ModuleInstallerDeps,
+  install: ModuleInstallRecord,
+): Promise<boolean> {
+  if (install.remoteProjectId === null) return true
+  const original = await deps.connections.get(install.vercelConnectionId)
+  const connection = await deps.connections.getActive()
+  if (connection === null || connection.teamId !== original?.teamId) return false
+  const token = await deps.connections.getToken(connection.id)
+  await deps
+    .createDeployProvider({ teamId: connection.teamId, token })
+    .deleteProject({ teamId: connection.teamId, projectId: install.remoteProjectId })
+  return true
+}
+
+/**
+ * Remove an install an admin no longer wants: cancel it if it is still in
+ * progress, uninstall it if it is active, tidy up if it failed. Goes through
+ * the same `cleanup_pending` state as a failure, so it is fenced and resumable
+ * the same way: the module loses its Assistant and webhook first, then its
+ * hosting project.
+ */
+async function stepRemove(
+  deps: ModuleInstallerDeps,
+  install: ModuleInstallRecord,
+  agentId: string,
+): Promise<QueueHandlerResult> {
+  const outcome = await tryTransition(
+    deps.installs,
+    install.id,
+    install.state,
+    'cleanup_pending',
+    install.leaseToken,
+    {
+      actorAgentId: agentId,
+      detail: { reasonCode: 'removed_by_admin', targetState: 'abandoned' },
+    },
+  )
+  return 'stop' in outcome ? outcome.stop : finalizeCleanup(deps, outcome.install)
 }
 
 /**
@@ -1074,6 +1143,7 @@ async function stepArtifactUploaded(
     [ENV_WEBHOOK_SECRET]: credentials.webhookSecret,
   }
 
+  const settings = decryptSettings(job, deps.encryptionKey)
   const vars: { key: string; value: string; sensitive: boolean }[] = []
   const engineManagedVarNames: string[] = []
   for (const envVar of moduleConfig.env) {
@@ -1089,7 +1159,7 @@ async function stepArtifactUploaded(
       // the module's own config says about them.
       vars.push({ key: envVar.name, value, sensitive: true })
     } else {
-      const value = job.operatorEnvVars[envVar.name]
+      const value = settings[envVar.name]
       if (value === undefined) {
         if (envVar.required) {
           return {
@@ -1423,7 +1493,7 @@ async function stepBootstrapPending(
  * touched beyond this check — condition 7: "feed/license failures may
  * affect NEW installs only — never disable, degrade, or reconfigure a
  * RUNNING module"). Refuses outright, WITHOUT any remote call, if
- * `job.operatorEnvVars` supplies a key this install already recorded as
+ * the job's settings supply a key this install already recorded as
  * `engine-managed` at `artifact_uploaded` time — the schema-level statement
  * of "v1 rejects drift rather than silently reconciling" the ticket brief
  * asks for. A clean update (no drift) is acked as a no-op: this ticket's
@@ -1439,7 +1509,7 @@ async function stepCheckConfigDrift(
 ): Promise<QueueHandlerResult> {
   const engineManagedVarNames = await loadEngineManagedVarNames(deps.installs, install.id)
   if (engineManagedVarNames !== null) {
-    for (const key of Object.keys(job.operatorEnvVars)) {
+    for (const key of Object.keys(decryptSettings(job, deps.encryptionKey))) {
       if (engineManagedVarNames.has(key)) {
         return {
           kind: 'deadLetter',
@@ -1516,6 +1586,9 @@ export function createModuleInstallHandler(
     }
 
     try {
+      if (job.removedByAgentId !== undefined && install.state !== 'abandoned') {
+        return await stepRemove(deps, install, job.removedByAgentId)
+      }
       for (;;) {
         switch (install.state) {
           case 'planned': {

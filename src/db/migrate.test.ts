@@ -88,6 +88,7 @@ describe('migrate', () => {
       { id: 34, name: 'customer_email_lookup' },
       { id: 50, name: 'assistant_can_triage' },
       { id: 51, name: 'module_setup' },
+      { id: 52, name: 'module_installs_one_live' },
     ])
   })
 
@@ -134,6 +135,7 @@ describe('migrate', () => {
       { id: 34 },
       { id: 50 },
       { id: 51 },
+      { id: 52 },
     ])
   })
 

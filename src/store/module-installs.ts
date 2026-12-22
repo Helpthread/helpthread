@@ -287,6 +287,26 @@ export type ClaimResult =
   | { ok: true; install: ModuleInstallRecord }
   | { ok: false; reason: ModuleInstallClaimRefusalReason }
 
+/**
+ * States in which an install doesn't occupy its module's one slot (migration
+ * 052). An install being cleaned up is on its way out, so it counts as gone.
+ */
+export const VACANT_INSTALL_STATES: readonly ModuleInstallState[] = [
+  'build_failed',
+  'verification_failed',
+  'cleanup_required',
+  'cleanup_pending',
+  'abandoned',
+]
+
+/** Thrown by {@link ModuleInstallStore.create} when the module is already installed or being installed (migration 052's partial unique index). */
+export class ModuleAlreadyInstalledError extends Error {
+  constructor(moduleSlug: string) {
+    super(`module-installs: '${moduleSlug}' already has a live install`)
+    this.name = 'ModuleAlreadyInstalledError'
+  }
+}
+
 /** Persistence for `module_installs` / `module_install_events`. See the module doc for the compare-and-swap and append-only-audit contracts. */
 export interface ModuleInstallStore {
   /**
@@ -298,11 +318,17 @@ export interface ModuleInstallStore {
    *
    * `actorAgentId`, if given, is recorded on the row's initial
    * (`fromState: null`) event.
+   *
+   * Throws {@link ModuleAlreadyInstalledError} if a different live install
+   * of the same module exists.
    */
   create(input: NewModuleInstall, actorAgentId?: string | null): Promise<ModuleInstallRecord>
 
   /** Look up an install by id. `null` if no row has that id. */
   get(id: string): Promise<ModuleInstallRecord | null>
+
+  /** Every install, newest first, including failed and removed ones. */
+  list(): Promise<ModuleInstallRecord[]>
 
   /**
    * Atomically move `installId` from `fromState` to `toState`, fenced on
@@ -473,7 +499,7 @@ function toEventRecord(row: ModuleInstallEventRow): ModuleInstallEvent {
 export function createModuleInstallStore(db: Db): ModuleInstallStore {
   return {
     async create(input, actorAgentId = null) {
-      return db.transaction(async (tx) => {
+      const created = db.transaction(async (tx) => {
         const inserted = await tx.query<ModuleInstallRow>(
           `INSERT INTO module_installs (
              idempotency_key, module_slug, entitlement_id, domain, environment,
@@ -513,6 +539,19 @@ export function createModuleInstallStore(db: Db): ModuleInstallStore {
         )
         return toInstallRecord(existing[0])
       })
+      return created.catch((cause: { code?: unknown; message?: unknown }) => {
+        if (cause?.code === '23505' && String(cause.message).includes('module_installs_one_live')) {
+          throw new ModuleAlreadyInstalledError(input.moduleSlug)
+        }
+        throw cause
+      })
+    },
+
+    async list() {
+      const rows = await db.query<ModuleInstallRow>(
+        `SELECT ${INSTALL_COLUMNS} FROM module_installs ORDER BY created_at DESC, id`,
+      )
+      return rows.map(toInstallRecord)
     },
 
     async get(id) {

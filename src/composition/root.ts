@@ -79,7 +79,17 @@ import { type IngestDeps, ingestInboundMessage } from '../mail/ingest.js'
 import type { Keyring } from '../mail/reply-token.js'
 import { createSenderResolver } from '../mail/sender-resolver.js'
 import { runSnoozeWake } from '../mail/snooze-wake.js'
-import { checkVercelConnection } from '../modules/deploy/vercel-adapter.js'
+import { fetchFeed } from '../modules/catalog/marketplace-client.js'
+import {
+  checkVercelConnection,
+  createVercelDeployProvider,
+} from '../modules/deploy/vercel-adapter.js'
+import {
+  createModuleInstallHandler,
+  MODULE_INSTALL_TOPIC,
+  type ModuleInstallJob,
+} from '../modules/install/installer.js'
+import { createInstallCatalogClient, loadReleaseDetails } from '../modules/install/release.js'
 import {
   createGmailEmailSender,
   createGmailHistoryClient,
@@ -110,7 +120,8 @@ import {
   createThreadAttachmentStore,
   createWebhookEndpointStore,
 } from '../store/index.js'
-import { createModuleLicenseStore } from '../store/module-license.js'
+import { createModuleInstallStore } from '../store/module-installs.js'
+import { createModuleLicenseDecryptor, createModuleLicenseStore } from '../store/module-license.js'
 import { createVercelConnectionStore } from '../store/vercel-connection.js'
 import { createWebAuthnStore } from '../store/webauthn.js'
 import {
@@ -233,6 +244,19 @@ export async function buildApp(
   const imapConfigStore = createImapConfigStore(db)
   const imapCredentialStore = createImapCredentialStore(db, config.tokenEncryptionKey)
   const imapWatchStateStore = createImapWatchStateStore(db)
+
+  // --- Module installer (docs/modules/installing.md): the stores the API and
+  // the queue handler share. Absent without its own encryption keys. ---
+  const moduleInstaller =
+    config.modules === undefined
+      ? undefined
+      : {
+          installs: createModuleInstallStore(db),
+          connections: createVercelConnectionStore(db, config.modules.vercelTokenKey),
+          license: createModuleLicenseStore(db, config.modules.licenseKey),
+          getLicenseKey: createModuleLicenseDecryptor(db, config.modules.licenseKey)
+            .decryptForCatalogClient,
+        }
 
   // --- Module substrate (HT-69; specs/modules/substrate-v1.md §4/§5): the
   // event outbox and webhook endpoint stores. `webhookEndpointStore` reuses
@@ -518,12 +542,20 @@ export async function buildApp(
     },
     // Module setup — only with its own encryption keys AND step-up (which
     // needs a UI origin): a Vercel token is too powerful to accept without it.
-    ...(config.modules !== undefined && webauthn !== undefined
+    ...(moduleInstaller !== undefined && webauthn !== undefined
       ? {
           modules: {
             db,
-            connections: createVercelConnectionStore(db, config.modules.vercelTokenKey),
-            license: createModuleLicenseStore(db, config.modules.licenseKey),
+            connections: moduleInstaller.connections,
+            license: moduleInstaller.license,
+            installs: {
+              store: moduleInstaller.installs,
+              queue,
+              fetchCatalog: fetchFeed,
+              loadRelease: (release) => loadReleaseDetails(release, moduleInstaller.getLicenseKey),
+              settingsKey: config.tokenEncryptionKey,
+              domain: new URL(config.publicBaseUrl).host,
+            },
             stepUp: { store: webAuthnStore, keyring },
             checkVercelConnection: (input) => checkVercelConnection({ ...input, fetchImpl: fetch }),
           },
@@ -581,6 +613,22 @@ export async function buildApp(
     webhookEndpoints: webhookEndpointStore,
   })
 
+  const moduleInstallHandler =
+    moduleInstaller === undefined
+      ? undefined
+      : createModuleInstallHandler({
+          installs: moduleInstaller.installs,
+          connections: moduleInstaller.connections,
+          assistants: assistantStore,
+          webhookEndpoints: webhookEndpointStore,
+          catalog: createInstallCatalogClient(moduleInstaller.getLicenseKey),
+          createDeployProvider: createVercelDeployProvider,
+          enqueueInstallJob: (job, delaySeconds) =>
+            queue.enqueue(MODULE_INSTALL_TOPIC, job, { delaySeconds }),
+          publicBaseUrl: config.publicBaseUrl,
+          encryptionKey: config.tokenEncryptionKey,
+        })
+
   // The drain's handler map is typed `QueueMessageHandler<unknown>` (the queue
   // stores arbitrary JSON payloads); the topic string is what guarantees the
   // payload is a GmailReconcileJob/WebhookDeliveryJob, so the narrowing cast
@@ -595,6 +643,12 @@ export async function buildApp(
       : {}),
     [WEBHOOK_DELIVERY_TOPIC]: (message) =>
       webhookDeliveryHandler(message as QueueMessage<WebhookDeliveryJob>),
+    ...(moduleInstallHandler !== undefined
+      ? {
+          [MODULE_INSTALL_TOPIC]: (message: QueueMessage<unknown>) =>
+            moduleInstallHandler(message as QueueMessage<ModuleInstallJob>),
+        }
+      : {}),
   }
 
   // --- Reconciliation-sweep deps (HT-94). Deliberately NO tokenService and no

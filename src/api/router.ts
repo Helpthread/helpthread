@@ -333,6 +333,36 @@ const MODULES_LICENSE: RouteDef = {
   methods: ['PUT', 'DELETE'],
 }
 
+/** `/api/v1/modules/catalog` — what the marketplace offers, GET only. */
+const MODULES_CATALOG: RouteDef = {
+  pattern: /^\/api\/v1\/modules\/catalog$/,
+  methods: ['GET'],
+}
+
+/** `/api/v1/modules/catalog/{slug}/releases/{version}` — what one release needs before it can be installed, GET only. */
+const MODULES_RELEASE: RouteDef = {
+  pattern: /^\/api\/v1\/modules\/catalog\/(?<slug>[^/]+)\/releases\/(?<version>[^/]+)$/,
+  methods: ['GET'],
+}
+
+/** `/api/v1/modules/catalog/{slug}/releases/{version}/install` — start installing it, POST only. */
+const MODULES_RELEASE_INSTALL: RouteDef = {
+  pattern: /^\/api\/v1\/modules\/catalog\/(?<slug>[^/]+)\/releases\/(?<version>[^/]+)\/install$/,
+  methods: ['POST'],
+}
+
+/** `/api/v1/modules/installs` — every install, GET only. */
+const MODULES_INSTALLS: RouteDef = {
+  pattern: /^\/api\/v1\/modules\/installs$/,
+  methods: ['GET'],
+}
+
+/** `/api/v1/modules/installs/{id}` — follow (GET) or remove (DELETE) one install. */
+const MODULES_INSTALL_ITEM: RouteDef = {
+  pattern: /^\/api\/v1\/modules\/installs\/(?<id>[^/]+)$/,
+  methods: ['GET', 'DELETE'],
+}
+
 // --- Assistants (HT-70; specs/modules/substrate-v1.md §3) -------------------
 //
 // Admin-only, acting-Agent header REQUIRED (same conventions as /agents) —
@@ -427,6 +457,11 @@ const ROUTES: readonly RouteDef[] = [
   MODULES_SETUP,
   MODULES_HOSTING,
   MODULES_LICENSE,
+  MODULES_CATALOG,
+  MODULES_RELEASE,
+  MODULES_RELEASE_INSTALL,
+  MODULES_INSTALLS,
+  MODULES_INSTALL_ITEM,
   ASSISTANTS_LIST,
   ASSISTANT_ROTATE_TOKEN,
   ASSISTANT_ITEM,
@@ -492,6 +527,12 @@ export type RouteMatch =
   | { kind: 'modules-hosting-delete' }
   | { kind: 'modules-license-put' }
   | { kind: 'modules-license-delete' }
+  | { kind: 'modules-catalog' }
+  | { kind: 'modules-release'; slug: string; version: string }
+  | { kind: 'modules-release-install'; slug: string; version: string }
+  | { kind: 'modules-installs-list' }
+  | { kind: 'modules-install-get'; id: string }
+  | { kind: 'modules-install-remove'; id: string }
   | { kind: 'assistants-list' }
   | { kind: 'assistants-create' }
   | { kind: 'assistant-patch'; id: string }
@@ -682,6 +723,25 @@ export function matchRoute(method: string, pathname: string): RouteMatch {
     }
     if (route === MODULES_LICENSE) {
       return method === 'PUT' ? { kind: 'modules-license-put' } : { kind: 'modules-license-delete' }
+    }
+    if (route === MODULES_CATALOG) {
+      return { kind: 'modules-catalog' }
+    }
+    if (route === MODULES_RELEASE || route === MODULES_RELEASE_INSTALL) {
+      const slug = match.groups?.slug as string
+      const version = match.groups?.version as string
+      return route === MODULES_RELEASE
+        ? { kind: 'modules-release', slug, version }
+        : { kind: 'modules-release-install', slug, version }
+    }
+    if (route === MODULES_INSTALLS) {
+      return { kind: 'modules-installs-list' }
+    }
+    if (route === MODULES_INSTALL_ITEM) {
+      const id = match.groups?.id as string
+      return method === 'GET'
+        ? { kind: 'modules-install-get', id }
+        : { kind: 'modules-install-remove', id }
     }
     if (route === ASSISTANTS_LIST) {
       return method === 'GET' ? { kind: 'assistants-list' } : { kind: 'assistants-create' }

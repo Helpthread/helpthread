@@ -204,6 +204,16 @@ describe('createVercelDeployProvider — team-id binding', () => {
   })
 })
 
+describe('createVercelDeployProvider — deleteProject', () => {
+  it('treats a project that is already gone as deleted, but not any other failure', async () => {
+    const { fetchImpl } = mockFetch([jsonResponse({}, 404), jsonResponse({}, 403)])
+    const provider = createVercelDeployProvider(baseConfig(fetchImpl))
+    const input = { teamId: TEAM_ID, projectId: 'prj_1' }
+    await expect(provider.deleteProject(input)).resolves.toBeUndefined()
+    await expect(provider.deleteProject(input)).rejects.toThrow(VercelAdapterError)
+  })
+})
+
 describe('createVercelDeployProvider — dot-segment ids', () => {
   // `new URL()` collapses `.`/`..` segments AFTER the allowlist has checked
   // the path string, so a dot id would reach a route the allowlist never saw.

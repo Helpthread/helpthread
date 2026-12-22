@@ -38,8 +38,10 @@ import {
   ENV_ASSISTANT_TOKEN,
   ENV_WEBHOOK_SECRET,
   type ExtractArtifactFn,
+  encryptSettings,
   INSTALL_MAX_ATTEMPTS,
   type InstallCatalogClient,
+  MODULE_INSTALL_TOPIC,
   type ModuleInstallerDeps,
   type ModuleInstallJob,
 } from './installer.js'
@@ -204,8 +206,22 @@ function wrongChallengeSend() {
   }
 }
 
-function makeMessage(payload: ModuleInstallJob, attempts = 1): QueueMessage<ModuleInstallJob> {
-  return { id: randomUUID(), topic: 'module.install', payload, attempts, enqueuedAt: new Date() }
+type TestSettings = { installId: string; operatorEnvVars?: Record<string, string> }
+
+function makeMessage(
+  { operatorEnvVars, ...job }: Partial<ModuleInstallJob> & TestSettings,
+  attempts = 1,
+): QueueMessage<ModuleInstallJob> {
+  return {
+    id: randomUUID(),
+    topic: MODULE_INSTALL_TOPIC,
+    payload: {
+      settingsCiphertext: encryptSettings(operatorEnvVars ?? {}, CREDENTIAL_KEY),
+      ...job,
+    },
+    attempts,
+    enqueuedAt: new Date(),
+  }
 }
 
 describe('createModuleInstallHandler', () => {
