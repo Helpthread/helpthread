@@ -166,6 +166,18 @@ const AUTH_ME: RouteDef = {
   methods: ['GET'],
 }
 
+/** `/api/v1/notifications` — the acting Agent's notifications bell, GET only, acting-Agent header REQUIRED. */
+const NOTIFICATIONS: RouteDef = {
+  pattern: /^\/api\/v1\/notifications$/,
+  methods: ['GET'],
+}
+
+/** `/api/v1/notifications/seen` — mark the acting Agent's notifications seen, POST only, acting-Agent header REQUIRED. */
+const NOTIFICATIONS_SEEN: RouteDef = {
+  pattern: /^\/api\/v1\/notifications\/seen$/,
+  methods: ['POST'],
+}
+
 /** `/api/v1/auth/invite/accept` — validate an invite token and activate (spec §6), POST only, no acting-Agent header (pre-session — no session exists yet). Anchored so it never collides with `AGENT_INVITE`'s `/agents/{id}/invite`. */
 const AUTH_INVITE_ACCEPT: RouteDef = {
   pattern: /^\/api\/v1\/auth\/invite\/accept$/,
@@ -381,6 +393,8 @@ const ROUTES: readonly RouteDef[] = [
   SETUP,
   AUTH_VERIFY,
   AUTH_ME,
+  NOTIFICATIONS,
+  NOTIFICATIONS_SEEN,
   AUTH_INVITE_ACCEPT,
   AGENTS_LIST,
   AGENT_PASSWORD,
@@ -432,6 +446,8 @@ export type RouteMatch =
   | { kind: 'setup' }
   | { kind: 'auth-verify' }
   | { kind: 'auth-me' }
+  | { kind: 'notifications-list' }
+  | { kind: 'notifications-seen' }
   | { kind: 'auth-invite-accept' }
   | { kind: 'agents-list' }
   | { kind: 'agents-create' }
@@ -649,6 +665,12 @@ export function matchRoute(method: string, pathname: string): RouteMatch {
     }
     if (route === DRAFTS_LIST) {
       return { kind: 'drafts-list' }
+    }
+    if (route === NOTIFICATIONS) {
+      return { kind: 'notifications-list' }
+    }
+    if (route === NOTIFICATIONS_SEEN) {
+      return { kind: 'notifications-seen' }
     }
     // SAVED_REPLIES_LIST/SAVED_REPLY_ITEM carry `mailboxId`(/`replyId`)
     // named groups, not the generic `id` every other remaining route uses

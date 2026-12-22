@@ -50,6 +50,7 @@ import type {
   ImapConnectionInput,
   ImapMailboxConfigView,
   MailboxSummary,
+  NotificationFeed,
   SelfAgent,
   ThreadView,
 } from './api-types'
@@ -375,6 +376,20 @@ export function postVerify(input: {
 /** `GET /api/v1/auth/me` — acting-Agent header REQUIRED. Narrower shape than {@link Agent} — see `SelfAgent`'s doc. */
 export function getMe(): Promise<SelfAgent> {
   return request('/api/v1/auth/me', { actingAgent: true })
+}
+
+/** `GET /api/v1/notifications` (spec §4i) — the signed-in Agent's bell. Acting-Agent header REQUIRED. */
+export function listNotifications(): Promise<NotificationFeed> {
+  return request('/api/v1/notifications', { actingAgent: true })
+}
+
+/** `POST /api/v1/notifications/seen` (spec §4i) — everything up to `through` becomes read. Acting-Agent header REQUIRED. */
+export function markNotificationsSeen(through: string): Promise<void> {
+  return request('/api/v1/notifications/seen', {
+    method: 'POST',
+    body: { through },
+    actingAgent: true,
+  })
 }
 
 /** `GET /api/v1/agents` — any ACTIVE acting Agent (the assignee UI's roster, per the coordinator's amendment — see `src/api/agents.ts`'s module doc). Acting-Agent header REQUIRED. */

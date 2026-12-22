@@ -849,10 +849,14 @@ export interface ConversationStore {
    * as an uncontrolled error. Does NOT bump `updated_at` (spec §4f).
    * Returns the updated summary, `null` for a missing/deleted conversation,
    * or `'invalid_agent'` when the id no longer names an Agent.
+   *
+   * A change of assignee also records when and by whom (`assignedByAgentId`),
+   * which is what tells the new assignee about it (`src/store/notifications.ts`).
    */
   setConversationAssignee(
     conversationId: string,
     assigneeAgentId: string | null,
+    assignedByAgentId?: string | null,
   ): Promise<ConversationSummary | null | 'invalid_agent'>
 
   /**
@@ -1948,7 +1952,7 @@ export function createConversationStore(db: Db): ConversationStore {
       })
     },
 
-    async setConversationAssignee(conversationId, assigneeAgentId) {
+    async setConversationAssignee(conversationId, assigneeAgentId, assignedByAgentId = null) {
       // No updated_at bump: claiming is metadata, not activity (spec §4f).
       //
       // HT-69 (spec §4's `conversation.assignee_changed`, "assignee
@@ -1965,10 +1969,18 @@ export function createConversationStore(db: Db): ConversationStore {
         return await db.transaction(async (tx) => {
           const rows = await tx.query<ConversationSummaryRow>(
             `UPDATE conversations
-             SET assignee_agent_id = $1
+             SET assignee_agent_id = $1,
+                 assigned_at = CASE
+                   WHEN $1::uuid IS NULL THEN NULL
+                   WHEN assignee_agent_id IS DISTINCT FROM $1 THEN now()
+                   ELSE assigned_at END,
+                 assigned_by_agent_id = CASE
+                   WHEN $1::uuid IS NULL THEN NULL
+                   WHEN assignee_agent_id IS DISTINCT FROM $1 THEN $3::uuid
+                   ELSE assigned_by_agent_id END
              WHERE id = $2 AND status <> 'deleted'
              ${summaryReturningSql('$2')}`,
-            [assigneeAgentId, conversationId],
+            [assigneeAgentId, conversationId, assignedByAgentId],
           )
           const row = rows[0]
           if (row === undefined) return null

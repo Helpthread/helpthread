@@ -6,9 +6,7 @@
  * anchors; everything on the right (Manage, Notifications, the Agent
  * avatar) is a dropdown menu, and only one is open at a time.
  *
- * Notifications are read-only display: the 6 most recent OPEN conversations,
- * fetched server-side in `app/layout.tsx` and handed down as props (no
- * client-side polling, no unread state — that's not in the API yet).
+ * The bell keeps its own list up to date: see `NotificationsBell`.
  *
  * ## The three-scope rule (HT-54 fidelity correction, the maintainer's 2026-07-18
  * admin-IA review)
@@ -28,14 +26,13 @@
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useState, useTransition } from 'react'
-import type { ConversationSummary, SelfAgent } from '../lib/api-types'
+import type { NotificationFeed, SelfAgent } from '../lib/api-types'
 import { logoutAction } from '../lib/auth-actions'
-import { initialsFromName, nameFromEmail, relativeTime } from '../lib/format'
+import { initialsFromName } from '../lib/format'
 import { Avatar } from './ds/core/Avatar'
 import { DropdownMenu } from './ds/core/DropdownMenu'
-import { EmptyState } from './ds/core/EmptyState'
-import { IconButton } from './ds/core/IconButton'
 import { MenuItem } from './ds/core/MenuItem'
+import { NotificationsBell } from './NotificationsBell'
 import { useToast } from './Toaster'
 
 type MenuKey = 'manage' | 'notifications' | 'avatar'
@@ -55,78 +52,11 @@ function ChevronDownIcon() {
   )
 }
 
-function BellIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        fill="currentColor"
-        d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"
-      />
-    </svg>
-  )
-}
-
-function NotificationRow({
-  conversation,
-  onNavigate,
-}: {
-  conversation: ConversationSummary
-  onNavigate: () => void
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onNavigate}
-      style={{
-        display: 'flex',
-        alignItems: 'flex-start',
-        gap: 10,
-        width: '100%',
-        boxSizing: 'border-box',
-        textAlign: 'left',
-        border: 'none',
-        background: 'none',
-        padding: '8px 8px',
-        borderRadius: 'var(--ht-radius-sm)',
-        cursor: 'pointer',
-      }}
-      onMouseEnter={(e) => {
-        e.currentTarget.style.background = 'var(--ht-surface-2)'
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.background = 'transparent'
-      }}
-    >
-      <Avatar email={conversation.customerEmail} size={28} />
-      <div style={{ minWidth: 0, flex: 1 }}>
-        <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ht-ink)' }}>
-          {nameFromEmail(conversation.customerEmail)} — conversation #{conversation.number}
-        </div>
-        <div
-          style={{
-            marginTop: 1,
-            fontSize: 11.5,
-            color: 'var(--ht-ink-dim)',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          {conversation.preview}
-        </div>
-      </div>
-      <span style={{ fontSize: 11, color: 'var(--ht-ink-dim)', flexShrink: 0, marginTop: 1 }}>
-        {relativeTime(conversation.updatedAt)}
-      </span>
-    </button>
-  )
-}
-
 export function TopBar({
-  recentOpen,
+  notifications,
   me,
 }: {
-  recentOpen: ConversationSummary[]
+  notifications: NotificationFeed
   /** The signed-in Agent (`getMe()`, HT-54), or `null` on public routes / a momentary session hiccup — see `app/layout.tsx`. */
   me: SelfAgent | null
 }) {
@@ -268,49 +198,13 @@ export function TopBar({
 
       <span style={{ flex: 1 }} />
 
-      <div style={{ position: 'relative' }}>
-        <IconButton
-          title="Notifications"
-          tone="header"
-          active={openMenu === 'notifications'}
-          onClick={() => toggle('notifications')}
-        >
-          <BellIcon />
-        </IconButton>
-        <DropdownMenu
-          open={openMenu === 'notifications'}
-          onClose={() => setOpenMenu(null)}
-          align="right"
-          minWidth={360}
-        >
-          <div
-            style={{
-              padding: '6px 8px 8px',
-              fontSize: 12.5,
-              fontWeight: 700,
-              color: 'var(--ht-ink)',
-            }}
-          >
-            Notifications
-          </div>
-          {recentOpen.length === 0 ? (
-            <div style={{ padding: '6px 4px 10px' }}>
-              <EmptyState title="Nothing new right now." />
-            </div>
-          ) : (
-            recentOpen.map((conversation) => (
-              <NotificationRow
-                key={conversation.id}
-                conversation={conversation}
-                onNavigate={() => {
-                  setOpenMenu(null)
-                  router.push(`/conversations/${conversation.id}`)
-                }}
-              />
-            ))
-          )}
-        </DropdownMenu>
-      </div>
+      <NotificationsBell
+        initial={notifications}
+        signedIn={me !== null}
+        open={openMenu === 'notifications'}
+        onToggle={() => toggle('notifications')}
+        onClose={() => setOpenMenu(null)}
+      />
 
       <div style={{ position: 'relative' }}>
         <button

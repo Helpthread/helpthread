@@ -5,8 +5,8 @@ import { ShortcutsProvider } from '../components/ShortcutsProvider'
 import { ThemeProvider } from '../components/ThemeProvider'
 import { ToasterProvider } from '../components/Toaster'
 import { TopBar } from '../components/TopBar'
-import { getMe, listConversations } from '../lib/api'
-import type { ConversationSummary, SelfAgent } from '../lib/api-types'
+import { getMe, listNotifications } from '../lib/api'
+import type { NotificationFeed, SelfAgent } from '../lib/api-types'
 import { THEME_INIT_SCRIPT } from '../lib/theme'
 
 export const metadata: Metadata = {
@@ -19,8 +19,8 @@ export const metadata: Metadata = {
  * surface — carrying the wordmark (plain text, serif, muted dot; there is no
  * logo) and the Mailbox/Manage/Notifications/Agent menus (`TopBar`), over the
  * warm-paper canvas everything else sits on. Stays a server component: the
- * Notifications panel's data (6 most recent open conversations) is fetched
- * here, with the Bearer token, and handed to the client `TopBar` as props.
+ * Notifications panel's first list is fetched here, with the Bearer token, and
+ * handed to the client `TopBar` as props.
  */
 export default async function RootLayout({ children }: { children: ReactNode }) {
   // The notifications bell is non-critical chrome. Its fetch MUST NOT be able
@@ -30,9 +30,9 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   // would never render and the app would hard-crash instead. Swallowing it to
   // an empty bell lets the SAME 401 resurface from the page-level fetch, which
   // the route error boundaries DO catch and route to AuthFailure.
-  let recentOpen: ConversationSummary[] = []
+  let notifications: NotificationFeed = { notifications: [], unreadCount: 0 }
   try {
-    recentOpen = (await listConversations({ folder: 'open', limit: 6 })).conversations
+    notifications = await listNotifications()
   } catch {
     // Empty bell; the real error surfaces (and is handled) at the page level.
   }
@@ -79,7 +79,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         <ThemeProvider>
           <ToasterProvider>
             <ShortcutsProvider>
-              <TopBar recentOpen={recentOpen} me={me} />
+              <TopBar notifications={notifications} me={me} />
               {children}
             </ShortcutsProvider>
           </ToasterProvider>

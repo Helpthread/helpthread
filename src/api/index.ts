@@ -103,6 +103,7 @@ import {
   handleImapConnect,
   type ImapConnectDeps,
 } from './imap-connect.js'
+import { handleListNotifications, handleMarkNotificationsSeen } from './notifications.js'
 import type { ApiError } from './responses.js'
 import { apiError } from './responses.js'
 import {
@@ -717,6 +718,19 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
 
         case 'auth-me':
           return handleAuthMe(await resolveActingAgent(request, deps.agents.store))
+
+        case 'notifications-list':
+          return await handleListNotifications(
+            await resolveActingAgent(request, deps.agents.store),
+            deps.agents,
+          )
+
+        case 'notifications-seen':
+          return await handleMarkNotificationsSeen(
+            await resolveActingAgent(request, deps.agents.store),
+            request,
+            deps.agents,
+          )
 
         case 'auth-invite-accept':
           return await handleInviteAccept(request, agentsHandlerDeps(deps))

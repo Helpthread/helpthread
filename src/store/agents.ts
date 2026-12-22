@@ -59,6 +59,7 @@
  */
 
 import type { Db, Queryable, SqlValue } from '../db/client.js'
+import { listNotifications, markNotificationsSeen, type NotificationFeed } from './notifications.js'
 
 /** An Agent's role (spec §5): `admin` manages Agents/settings and can do everything an `agent` can; `agent` works the inbox and their own profile. */
 export type AgentRole = 'admin' | 'agent'
@@ -274,6 +275,12 @@ export interface AgentStore {
     agentId: string,
     mailboxIds: string[],
   ): Promise<ReplaceMailboxAccessResult>
+
+  /** The Agent's notifications bell (`src/store/notifications.ts`). */
+  listNotifications(agentId: string): Promise<NotificationFeed>
+
+  /** Mark the Agent's notifications seen up to `through` (`src/store/notifications.ts`). */
+  markNotificationsSeen(agentId: string, through: Date): Promise<void>
 }
 
 /**
@@ -665,6 +672,14 @@ export function createAgentStore(db: Db): AgentStore {
         }
         return 'ok'
       })
+    },
+
+    async listNotifications(agentId) {
+      return listNotifications(db, agentId)
+    },
+
+    async markNotificationsSeen(agentId, through) {
+      await markNotificationsSeen(db, agentId, through)
     },
   }
 }

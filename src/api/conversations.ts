@@ -837,7 +837,7 @@ export async function handlePutAssignee(
     }
   }
 
-  const updated = await deps.store.setConversationAssignee(id, assigneeAgentId)
+  const updated = await deps.store.setConversationAssignee(id, assigneeAgentId, actingAgent.id)
   if (updated === 'invalid_agent') {
     // The Agent existed at the check above but was deleted before the write
     // landed — same caller-facing outcome as never having existed.
