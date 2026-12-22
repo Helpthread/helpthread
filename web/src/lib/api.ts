@@ -307,6 +307,7 @@ export function postReply(
     method: 'POST',
     body: input,
     headers: { 'Idempotency-Key': idempotencyKey },
+    actingAgent: true,
   })
 }
 
@@ -319,6 +320,7 @@ export function snoozeConversation(id: string, snoozedUntil: string): Promise<Co
   return request(`/api/v1/conversations/${segment(id)}`, {
     method: 'PATCH',
     body: { status: 'pending', snoozedUntil },
+    actingAgent: true,
   })
 }
 
