@@ -114,6 +114,18 @@ export interface AppConfig {
   }
   /** The 32-byte AES-256 key decoded from `HELPTHREAD_TOKEN_ENC_KEY` — encrypts stored refresh tokens at rest. */
   tokenEncryptionKey: Buffer
+  /**
+   * The keys that encrypt what the module installer stores
+   * (docs/modules/hosting-and-license.md). OPTIONAL, both or neither: absent
+   * means this deployment can't install modules. Never the mailbox key, and
+   * never each other, so that one leaked key exposes one kind of secret.
+   */
+  modules?: {
+    /** Decoded from `HELPTHREAD_VERCEL_TOKEN_ENC_KEY`. */
+    vercelTokenKey: Buffer
+    /** Decoded from `HELPTHREAD_MODULE_LICENSE_ENC_KEY`. */
+    licenseKey: Buffer
+  }
   /** The Agent-inbox service Bearer token every API request is checked against. */
   apiToken: string
   /** The HMAC signing secret backing the reply/state/view-token keyring. */
@@ -281,7 +293,8 @@ export function loadConfig(
   const mailDomain = errors.requireString(rawEnv, 'HELPTHREAD_MAIL_DOMAIN')
   const supportAddress = errors.requireString(rawEnv, 'HELPTHREAD_SUPPORT_ADDRESS')
 
-  const tokenEncryptionKey = resolveEncryptionKey(rawEnv, errors)
+  const tokenEncryptionKey = resolveEncryptionKey(rawEnv, 'HELPTHREAD_TOKEN_ENC_KEY', errors)
+  const modules = resolveModuleKeys(rawEnv, tokenEncryptionKey, errors)
   const publicBaseUrl = resolvePublicBaseUrl(
     overrides.publicBaseUrl ?? rawEnv.PUBLIC_BASE_URL,
     errors,
@@ -314,6 +327,7 @@ export function loadConfig(
       : {}),
     ...(gmailPush !== undefined ? { gmailPush } : {}),
     tokenEncryptionKey: tokenEncryptionKey as Buffer,
+    ...(modules !== undefined ? { modules } : {}),
     apiToken: apiToken as string,
     signingSecret: signingSecret as string,
     cronSecret: cronSecret as string,
@@ -327,13 +341,17 @@ export function loadConfig(
 }
 
 /**
- * Decode + length-validate `HELPTHREAD_TOKEN_ENC_KEY` via
+ * Decode + length-validate the encryption key in `env[name]` via
  * `decodeEncryptionKey` (`src/store/token-crypto.ts`), folding its throw into
  * the aggregated error set rather than aborting the rest of the validation.
  * Its message names the variable and the required shape, never the bytes.
  */
-function resolveEncryptionKey(env: NodeJS.ProcessEnv, errors: ConfigErrors): Buffer | null {
-  const raw = errors.requireString(env, 'HELPTHREAD_TOKEN_ENC_KEY')
+function resolveEncryptionKey(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  errors: ConfigErrors,
+): Buffer | null {
+  const raw = errors.requireString(env, name)
   if (raw === null) return null
   try {
     return decodeEncryptionKey(raw)
@@ -341,10 +359,32 @@ function resolveEncryptionKey(env: NodeJS.ProcessEnv, errors: ConfigErrors): Buf
     // decodeEncryptionKey's own message is safe (length-only), but re-phrase
     // for this env var by name; never echo the (secret) raw value.
     errors.add(
-      'HELPTHREAD_TOKEN_ENC_KEY must be the base64 encoding of a 32-byte key (e.g. `openssl rand -base64 32`)',
+      `${name} must be the base64 encoding of a 32-byte key (e.g. \`openssl rand -base64 32\`)`,
     )
     return null
   }
+}
+
+/** Resolve the OPTIONAL module encryption keys, both or neither (see {@link AppConfig.modules}). */
+function resolveModuleKeys(
+  env: NodeJS.ProcessEnv,
+  mailboxKey: Buffer | null,
+  errors: ConfigErrors,
+): AppConfig['modules'] {
+  const names = ['HELPTHREAD_VERCEL_TOKEN_ENC_KEY', 'HELPTHREAD_MODULE_LICENSE_ENC_KEY'] as const
+  if (names.every((name) => isBlank(env[name]))) return undefined
+
+  const [vercelTokenKey, licenseKey] = names.map((name) => resolveEncryptionKey(env, name, errors))
+  if (vercelTokenKey === null || licenseKey === null) return undefined
+  if (
+    vercelTokenKey.equals(licenseKey) ||
+    mailboxKey?.equals(vercelTokenKey) ||
+    mailboxKey?.equals(licenseKey)
+  ) {
+    errors.add(`${names.join(' and ')} must differ from each other and HELPTHREAD_TOKEN_ENC_KEY`)
+    return undefined
+  }
+  return { vercelTokenKey, licenseKey }
 }
 
 /**

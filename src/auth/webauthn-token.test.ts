@@ -92,11 +92,17 @@ describe('mintStepUpToken / verifyStepUpToken', () => {
     vi.useRealTimers()
   })
 
+  it('carries the operation it was minted for', () => {
+    const { token } = mintStepUpToken(AGENT_ID, KEYRING, 'modules.license.set')
+    expect(verifyStepUpToken(token, KEYRING)?.operation).toBe('modules.license.set')
+  })
+
   it('a freshly minted token verifies and recovers the agentId', () => {
     const minted = mintStepUpToken(AGENT_ID, KEYRING)
     expect(verifyStepUpToken(minted.token, KEYRING)).toEqual({
       agentId: AGENT_ID,
       nonce: minted.nonce,
+      operation: null,
     })
   })
 

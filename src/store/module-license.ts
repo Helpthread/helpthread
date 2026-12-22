@@ -1,7 +1,7 @@
 /**
  * `ModuleLicenseStore` — persistence for the operator's ONE marketplace
- * license key, encrypted at rest in a dedicated `module_license` table this
- * module expects but does not itself migrate (see "Migration dependency").
+ * license key, encrypted at rest in the one-row `module_license` table
+ * (migration 051).
  *
  * ## Why this key gets its OWN encryption key
  *
@@ -53,34 +53,6 @@
  * `ModuleLicenseStore` has no path to the plaintext by construction, not by
  * convention. Only `../modules/catalog/marketplace-client.ts` is meant to
  * hold a decryptor.
- *
- * ## Migration dependency (NOT included here)
- *
- * This module is scoped to store/decrypt logic only and adds no migration to
- * `src/db/migrate.ts`; `module_license` belongs at the next free id. It
- * expects a table shaped exactly like this:
- *
- * ```sql
- * CREATE TABLE module_license (
- *   -- A `boolean` primary key that must be `true` is a standard Postgres
- *   -- singleton-table trick: the CHECK forces the only legal value to
- *   -- `true`, and the PRIMARY KEY then forces at most one such row to ever
- *   -- exist — "one license, upsert only" is enforced by the schema itself,
- *   -- not by application discipline.
- *   id boolean PRIMARY KEY DEFAULT true CHECK (id),
- *   key_ciphertext bytea NOT NULL,
- *   fingerprint text NOT NULL,
- *   last_four text NOT NULL,
- *   created_at timestamptz NOT NULL DEFAULT now(),
- *   updated_at timestamptz NOT NULL DEFAULT now()
- * );
- * ```
- *
- * This module's own tests create that table directly rather than via
- * `migrate()`, so they exercise real PGlite SQL without reaching into a
- * migration file outside this module's scope. When the migration lands, its
- * SQL should match the block above so no drift accumulates between the
- * documented and the shipped schema.
  */
 
 import { createHash } from 'node:crypto'
@@ -100,7 +72,7 @@ const FINGERPRINT_DISPLAY_CHARS = 16
 const LAST_FOUR_CHARS = 4
 
 /** A license key shorter than this cannot yield a meaningful last-four without exposing most or all of the key — refused outright rather than silently displaying more of the key than the "last four" contract promises. */
-const MIN_LICENSE_KEY_LENGTH = 8
+export const MIN_LICENSE_KEY_LENGTH = 8
 
 function fingerprintOf(licenseKey: string): string {
   return createHash('sha256')
@@ -160,10 +132,10 @@ export interface ModuleLicenseStore {
    *
    * NEVER log `licenseKey` or the ciphertext this method derives from it.
    */
-  store(licenseKey: string, tx?: Queryable): Promise<void>
+  store(licenseKey: string, tx?: Queryable): Promise<LicenseDisplayInfo>
 
-  /** Remove the installed license, if any. A no-op if none is installed. */
-  delete(tx?: Queryable): Promise<void>
+  /** Remove the installed license. `false` if none was installed. */
+  delete(tx?: Queryable): Promise<boolean>
 
   /** The installed license's display info, or `null` if none is installed. Never returns or derives the plaintext key. */
   getDisplayInfo(): Promise<LicenseDisplayInfo | null>
@@ -210,20 +182,26 @@ export function createModuleLicenseStore(db: Db, encryptionKey: Buffer): ModuleL
       const keyCiphertext = encrypt(licenseKey, encryptionKey)
       const fingerprint = fingerprintOf(licenseKey)
       const lastFour = licenseKey.slice(-LAST_FOUR_CHARS)
-      await (tx ?? db).query(
+      const rows = await (tx ?? db).query<Pick<ModuleLicenseRow, 'updated_at'>>(
         `INSERT INTO module_license (id, key_ciphertext, fingerprint, last_four, updated_at)
          VALUES ($1, $2, $3, $4, now())
          ON CONFLICT (id) DO UPDATE SET
            key_ciphertext = EXCLUDED.key_ciphertext,
            fingerprint = EXCLUDED.fingerprint,
            last_four = EXCLUDED.last_four,
-           updated_at = now()`,
+           updated_at = now()
+         RETURNING updated_at`,
         [SINGLETON_ID, keyCiphertext, fingerprint, lastFour],
       )
+      return { fingerprint, lastFour, updatedAt: rows[0].updated_at }
     },
 
     async delete(tx) {
-      await (tx ?? db).query('DELETE FROM module_license WHERE id = $1', [SINGLETON_ID])
+      const rows = await (tx ?? db).query<{ id: boolean }>(
+        'DELETE FROM module_license WHERE id = $1 RETURNING id',
+        [SINGLETON_ID],
+      )
+      return rows.length > 0
     },
 
     async getDisplayInfo() {

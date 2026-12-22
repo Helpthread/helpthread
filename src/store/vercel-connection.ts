@@ -62,7 +62,7 @@
  * here could even attempt to violate it.
  */
 
-import type { Db } from '../db/client.js'
+import type { Db, Queryable } from '../db/client.js'
 import { decrypt, encrypt } from './token-crypto.js'
 
 /** A `vercel_connections` row, minus the ciphertext — see the module doc for why the token itself is never part of this shape. */
@@ -145,13 +145,13 @@ export interface VercelConnectionStore {
    * what actually enforces this; this call surfaces that as a typed error
    * rather than a raw unique-violation.
    */
-  connect(input: NewVercelConnection): Promise<VercelConnectionRecord>
+  connect(input: NewVercelConnection, tx?: Queryable): Promise<VercelConnectionRecord>
 
   /** Look up a connection by id, active or revoked. `null` if no row has that id. */
   get(id: string): Promise<VercelConnectionRecord | null>
 
   /** The current active (non-revoked) connection, or `null` if none is connected. At most one can ever exist (migration 030's partial unique index). */
-  getActive(): Promise<VercelConnectionRecord | null>
+  getActive(tx?: Queryable): Promise<VercelConnectionRecord | null>
 
   /**
    * Decrypt and return `id`'s bearer token. Internal use ONLY — the deploy
@@ -172,7 +172,7 @@ export interface VercelConnectionStore {
    * originally recorded, not bumped to `now()` again). Throws if `id`
    * doesn't exist.
    */
-  revoke(id: string): Promise<void>
+  revoke(id: string, tx?: Queryable): Promise<void>
 }
 
 /**
@@ -189,10 +189,10 @@ export interface VercelConnectionStore {
  */
 export function createVercelConnectionStore(db: Db, encryptionKey: Buffer): VercelConnectionStore {
   return {
-    async connect(input) {
+    async connect(input, tx) {
       const tokenCiphertext = encrypt(input.token, encryptionKey)
       try {
-        const rows = await db.query<VercelConnectionRow>(
+        const rows = await (tx ?? db).query<VercelConnectionRow>(
           `INSERT INTO vercel_connections (team_id, token_ciphertext, token_fingerprint, connected_by_agent_id)
            VALUES ($1, $2, $3, $4)
            RETURNING ${CONNECTION_COLUMNS}`,
@@ -219,8 +219,8 @@ export function createVercelConnectionStore(db: Db, encryptionKey: Buffer): Verc
       return row === undefined ? null : toConnectionRecord(row)
     },
 
-    async getActive() {
-      const rows = await db.query<VercelConnectionRow>(
+    async getActive(tx) {
+      const rows = await (tx ?? db).query<VercelConnectionRow>(
         `SELECT ${CONNECTION_COLUMNS} FROM vercel_connections WHERE revoked_at IS NULL`,
       )
       const row = rows[0]
@@ -252,8 +252,8 @@ export function createVercelConnectionStore(db: Db, encryptionKey: Buffer): Verc
       }
     },
 
-    async revoke(id) {
-      const rows = await db.query<{ id: string }>(
+    async revoke(id, tx) {
+      const rows = await (tx ?? db).query<{ id: string }>(
         `UPDATE vercel_connections SET revoked_at = now()
          WHERE id = $1 AND revoked_at IS NULL
          RETURNING id`,
@@ -263,7 +263,7 @@ export function createVercelConnectionStore(db: Db, encryptionKey: Buffer): Verc
         // Distinguish "already revoked" (a legitimate idempotent no-op)
         // from "doesn't exist" (a caller bug) so the latter isn't silently
         // swallowed.
-        const existing = await db.query<{ id: string }>(
+        const existing = await (tx ?? db).query<{ id: string }>(
           'SELECT id FROM vercel_connections WHERE id = $1',
           [id],
         )

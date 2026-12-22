@@ -37,9 +37,11 @@
  * htsu.{keyId}.{payload-b64url}.{sig-b64url}
  * ```
  *
- * Payload: `{ agentId, issuedAtMs, nonce }` — proof that the ACTING Agent
- * recently demonstrated an existing factor (password or an existing
- * passkey). `nonce` is likewise the `webauthn_stepup_tokens` row's primary
+ * Payload: `{ agentId, issuedAtMs, nonce, operation }` — proof that the
+ * ACTING Agent recently demonstrated an existing factor (password or an
+ * existing passkey). `operation` names the one change the token may be spent
+ * on (`src/api/modules.ts`), or is `null` for adding a passkey; a caller must
+ * check it, so a token minted for one purpose is worthless for another. `nonce` is likewise the `webauthn_stepup_tokens` row's primary
  * key. Default TTL 5 minutes (spec §5.1).
  *
  * ## Security properties (mirrors invite-token.ts / gmail-connect.ts)
@@ -230,6 +232,7 @@ interface StepUpTokenPayload {
   agentId: string
   issuedAtMs: number
   nonce: string
+  operation: string | null
 }
 
 function stepUpCanonicalString(keyId: string, payloadB64: string): string {
@@ -247,7 +250,11 @@ export interface MintedStepUpToken {
  * demonstrated an existing factor (spec §5.1). STRICT: throws on a
  * malformed keyring or non-uuid `agentId` (module doc).
  */
-export function mintStepUpToken(agentId: string, keyring: Keyring): MintedStepUpToken {
+export function mintStepUpToken(
+  agentId: string,
+  keyring: Keyring,
+  operation: string | null = null,
+): MintedStepUpToken {
   assertValidKeyring(keyring)
   if (typeof agentId !== 'string' || !UUID_PATTERN.test(agentId)) {
     throw new Error(`mintStepUpToken: agentId must be a uuid (got ${JSON.stringify(agentId)})`)
@@ -258,6 +265,7 @@ export function mintStepUpToken(agentId: string, keyring: Keyring): MintedStepUp
     agentId,
     issuedAtMs: Date.now(),
     nonce: randomBytes(STEPUP_NONCE_BYTES).toString('base64url'),
+    operation,
   }
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
   const sig = sign(secret, stepUpCanonicalString(keyId, payloadB64))
@@ -268,6 +276,8 @@ export function mintStepUpToken(agentId: string, keyring: Keyring): MintedStepUp
 export interface VerifiedStepUpToken {
   agentId: string
   nonce: string
+  /** The one change this token may be spent on; `null` means adding a passkey. */
+  operation: string | null
 }
 
 /**
@@ -310,7 +320,7 @@ export function verifyStepUpToken(
     return null
   }
   if (typeof parsed !== 'object' || parsed === null) return null
-  const { agentId, issuedAtMs, nonce } = parsed as Record<string, unknown>
+  const { agentId, issuedAtMs, nonce, operation = null } = parsed as Record<string, unknown>
 
   if (typeof agentId !== 'string' || !UUID_PATTERN.test(agentId)) return null
   if (typeof nonce !== 'string' || nonce.length === 0) return null
@@ -320,5 +330,7 @@ export function verifyStepUpToken(
   if (issuedAtMs > now) return null
   if (now - issuedAtMs > ttlMs) return null
 
-  return { agentId, nonce }
+  if (operation !== null && typeof operation !== 'string') return null
+
+  return { agentId, nonce, operation }
 }

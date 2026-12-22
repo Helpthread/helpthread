@@ -127,8 +127,8 @@ interface AllowlistEntry {
  * The exhaustive, closed list of requests this adapter will ever make.
  * See the module doc's "The token is team-admin-equivalent" section for
  * why this — not the token's scope — is what bounds this adapter's blast
- * radius. Every entry corresponds to exactly one `DeployProvider` method
- * below; there is no entry here that isn't reachable from this file's own
+ * radius. Every entry corresponds to exactly one `DeployProvider` method,
+ * or to `checkVercelConnection`, below; there is no entry here that isn't reachable from this file's own
  * code.
  *
  * Paths, versions, and request/response fields were checked on 2026-12-22
@@ -150,6 +150,8 @@ const ALLOWLIST: readonly AllowlistEntry[] = [
   { method: 'POST', pathPattern: /^\/v10\/projects\/[^/]+\/env$/ },
   // getProjectUrl
   { method: 'GET', pathPattern: /^\/v9\/projects\/[^/]+\/domains$/ },
+  // checkVercelConnection
+  { method: 'GET', pathPattern: /^\/v2\/teams\/[^/]+$/ },
   // deleteProject
   { method: 'DELETE', pathPattern: /^\/v9\/projects\/[^/]+$/ },
 ]
@@ -496,6 +498,29 @@ function decodeUploadId(uploadId: string): UploadManifestEntry[] {
 }
 
 // --- the provider ----------------------------------------------------------
+
+/** `ok`: the token works for this team. `rejected`: Vercel says it doesn't. `unreachable`: Vercel gave no usable answer. */
+export type VercelConnectionCheck = 'ok' | 'rejected' | 'unreachable'
+
+/** Ask Vercel whether `config.token` can read `config.teamId`. Never throws for an answer or failure from Vercel. */
+export async function checkVercelConnection(
+  config: VercelAdapterConfig,
+): Promise<VercelConnectionCheck> {
+  assertSafeId(config.teamId, 'teamId')
+  try {
+    const response = await vercelFetch(
+      config,
+      'GET',
+      `/v2/teams/${encodeURIComponent(config.teamId)}`,
+    )
+    if (response.ok) {
+      return parseJsonObject(response.text).id === config.teamId ? 'ok' : 'rejected'
+    }
+    return [400, 401, 403, 404].includes(response.status) ? 'rejected' : 'unreachable'
+  } catch {
+    return 'unreachable'
+  }
+}
 
 /**
  * Build a `DeployProvider` bound to one Vercel team. See the module doc

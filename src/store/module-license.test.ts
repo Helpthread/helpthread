@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createPgliteDb, type Db } from '../db/client.js'
+import { migrate } from '../db/migrate.js'
 import {
   createModuleLicenseDecryptor,
   createModuleLicenseStore,
@@ -11,26 +12,9 @@ import { ENCRYPTION_KEY_BYTES } from './token-crypto.js'
 const KEY = randomBytes(ENCRYPTION_KEY_BYTES)
 const OTHER_KEY = randomBytes(ENCRYPTION_KEY_BYTES)
 
-/**
- * This ticket's owned files do not include `src/db/migrate.ts` (the
- * `module_license` table has no migration yet — see module-license.ts's
- * module doc "Migration dependency" section for the exact SQL it expects).
- * These tests create that table directly against a fresh PGlite instance
- * rather than calling `migrate()`, so they still exercise real Postgres SQL
- * (PGlite, not a mock) without reaching outside this ticket's scope.
- */
 async function freshDb(): Promise<Db> {
   const db = await createPgliteDb()
-  await db.query(`
-    CREATE TABLE module_license (
-      id boolean PRIMARY KEY DEFAULT true CHECK (id),
-      key_ciphertext bytea NOT NULL,
-      fingerprint text NOT NULL,
-      last_four text NOT NULL,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now()
-    )
-  `)
+  await migrate(db)
   return db
 }
 
@@ -90,7 +74,7 @@ describe('createModuleLicenseStore / createModuleLicenseDecryptor', () => {
   it('delete is a no-op when no license is installed', async () => {
     db = await freshDb()
     const store = createModuleLicenseStore(db, KEY)
-    await expect(store.delete()).resolves.toBeUndefined()
+    await expect(store.delete()).resolves.toBe(false)
   })
 
   it('store rejects a license key shorter than the minimum length', async () => {
