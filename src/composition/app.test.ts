@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   createAppHandler,
+  DELIVERY_RETRY_PATH,
   HEALTH_PATH,
   IMAP_FETCH_PATH,
   OUTBOX_DRAIN_PATH,
@@ -40,6 +41,7 @@ function makeHandler(opts: { cronSecret?: string; uiBaseUrl?: string } = {}) {
   const runWatchMaintenance = vi.fn(async () => ({ total: 1, renewed: 1 }))
   const runReconcileSweep = vi.fn(async () => ({ total: 1, swept: 1, skipped: 0, failed: 0 }))
   const runImapFetch = vi.fn(async () => ({ total: 0, fetched: 0 }))
+  const runDeliveryRetry = vi.fn(async () => ({ attempted: 1, sent: 1, failed: 0, skipped: 0 }))
   const runHealthCheck = vi.fn(async (): Promise<HealthReport> => HEALTHY_REPORT)
   const handler = createAppHandler({
     inboxApi,
@@ -51,6 +53,7 @@ function makeHandler(opts: { cronSecret?: string; uiBaseUrl?: string } = {}) {
     runWatchMaintenance,
     runReconcileSweep,
     runImapFetch,
+    runDeliveryRetry,
     runHealthCheck,
   })
   return {
@@ -62,6 +65,7 @@ function makeHandler(opts: { cronSecret?: string; uiBaseUrl?: string } = {}) {
     runWatchMaintenance,
     runReconcileSweep,
     runImapFetch,
+    runDeliveryRetry,
     runHealthCheck,
   }
 }
@@ -157,6 +161,7 @@ describe('createAppHandler — queue drain endpoint', () => {
       runWatchMaintenance,
       runReconcileSweep: vi.fn(async () => ({})),
       runImapFetch: vi.fn(async () => ({})),
+      runDeliveryRetry: vi.fn(async () => ({})),
       runHealthCheck: vi.fn(async () => HEALTHY_REPORT),
     })
 
@@ -215,6 +220,7 @@ describe('createAppHandler — outbox drain endpoint (HT-69)', () => {
       runWatchMaintenance: vi.fn(async () => ({})),
       runReconcileSweep: vi.fn(async () => ({})),
       runImapFetch: vi.fn(async () => ({})),
+      runDeliveryRetry: vi.fn(async () => ({})),
       runHealthCheck: vi.fn(async () => HEALTHY_REPORT),
     })
 
@@ -271,6 +277,7 @@ describe('createAppHandler — snooze wake endpoint (HT-77)', () => {
       runWatchMaintenance: vi.fn(async () => ({})),
       runReconcileSweep: vi.fn(async () => ({})),
       runImapFetch: vi.fn(async () => ({})),
+      runDeliveryRetry: vi.fn(async () => ({})),
       runHealthCheck: vi.fn(async () => HEALTHY_REPORT),
     })
 
@@ -363,6 +370,7 @@ describe('createAppHandler — reconcile-sweep endpoint (HT-94, the primary inbo
         throw new Error('secret-internal-detail-should-not-leak')
       }),
       runImapFetch: vi.fn(async () => ({})),
+      runDeliveryRetry: vi.fn(async () => ({})),
       runHealthCheck: vi.fn(async () => HEALTHY_REPORT),
     })
 
@@ -435,6 +443,7 @@ describe('createAppHandler — imap-fetch endpoint (HT-101 Stage 2a-ii)', () => 
       runImapFetch: vi.fn(async () => {
         throw new Error('secret-imap-detail-should-not-leak')
       }),
+      runDeliveryRetry: vi.fn(async () => ({})),
       runHealthCheck: vi.fn(async () => HEALTHY_REPORT),
     })
 
@@ -510,6 +519,7 @@ describe('createAppHandler — version-skew guard (issue #152)', () => {
       runWatchMaintenance: vi.fn(async () => ({})),
       runReconcileSweep: vi.fn(async () => ({})),
       runImapFetch: vi.fn(async () => ({})),
+      runDeliveryRetry: vi.fn(async () => ({})),
       runHealthCheck: vi.fn(async () => HEALTHY_REPORT),
     })
 
@@ -538,6 +548,7 @@ describe('createAppHandler — version-skew guard (issue #152)', () => {
       runWatchMaintenance: vi.fn(async () => ({})),
       runReconcileSweep: vi.fn(async () => ({})),
       runImapFetch: vi.fn(async () => ({})),
+      runDeliveryRetry: vi.fn(async () => ({})),
       runHealthCheck: vi.fn(async () => HEALTHY_REPORT),
     })
 
@@ -560,6 +571,7 @@ describe('createAppHandler — version-skew guard (issue #152)', () => {
       runWatchMaintenance: vi.fn(async () => ({})),
       runReconcileSweep: vi.fn(async () => ({})),
       runImapFetch: vi.fn(async () => ({})),
+      runDeliveryRetry: vi.fn(async () => ({})),
       runHealthCheck,
     })
 
@@ -583,6 +595,7 @@ describe('createAppHandler — version-skew guard (issue #152)', () => {
       runWatchMaintenance: vi.fn(async () => ({})),
       runReconcileSweep: vi.fn(async () => ({})),
       runImapFetch: vi.fn(async () => ({})),
+      runDeliveryRetry: vi.fn(async () => ({})),
       runHealthCheck: vi.fn(async () => HEALTHY_REPORT),
     })
 
@@ -643,5 +656,26 @@ describe('createAppHandler — bare root path (friendly response for GET /)', ()
     expect(res.status).toBe(299)
     expect(inboxApi).toHaveBeenCalledOnce()
     expect(inboxApi).toHaveBeenCalledWith(request)
+  })
+})
+
+describe('createAppHandler — delivery-retry endpoint', () => {
+  it('runs the sweep and returns its report on a GET with the correct cron secret', async () => {
+    const { handler, runDeliveryRetry, inboxApi } = makeHandler()
+    const res = await handler(req(DELIVERY_RETRY_PATH))
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      ok: true,
+      report: { attempted: 1, sent: 1, failed: 0, skipped: 0 },
+    })
+    expect(runDeliveryRetry).toHaveBeenCalledOnce()
+    expect(inboxApi).not.toHaveBeenCalled()
+  })
+
+  it('rejects a wrong cron secret with 401 and never sends anything', async () => {
+    const { handler, runDeliveryRetry } = makeHandler()
+    const res = await handler(req(DELIVERY_RETRY_PATH, { secret: 'wrong-secret-9999999999' }))
+    expect(res.status).toBe(401)
+    expect(runDeliveryRetry).not.toHaveBeenCalled()
   })
 })

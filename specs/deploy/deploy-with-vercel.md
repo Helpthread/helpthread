@@ -138,7 +138,7 @@ you want to connect a Gmail mailbox; see
 
 ## Vercel plan requirement
 
-Helpthread needs a **Vercel Pro** plan or above. Five of the six cron schedules in
+Helpthread needs a **Vercel Pro** plan or above. Six of the seven cron schedules in
 `web/vercel.json` run more than once a day (several every minute), which the Hobby plan does
 not allow — a more-frequent cron expression fails deployment outright on Hobby.
 

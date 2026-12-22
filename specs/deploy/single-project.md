@@ -22,7 +22,7 @@ transition described at the end.
   viewer's Deployment Protection cookie, so a preview calls its own deployment rather than
   production's. Its engine still reaches whatever database the Preview environment's
   variables name — scope those to Production if previews must not touch production data.
-- `web/vercel.json` declares the six cron schedules. Five run more than once a day, which
+- `web/vercel.json` declares the seven cron schedules. Six run more than once a day, which
   Vercel allows on Pro and above, not Hobby.
 
 ## Configuration

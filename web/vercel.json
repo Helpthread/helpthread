@@ -26,6 +26,10 @@
     {
       "path": "/api/v1/internal/cron/imap-fetch",
       "schedule": "*/2 * * * *"
+    },
+    {
+      "path": "/api/v1/internal/cron/delivery-retry",
+      "schedule": "*/1 * * * *"
     }
   ]
 }

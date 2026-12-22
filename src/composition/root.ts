@@ -23,8 +23,9 @@
  *   wired when configured (they are absent-by-default on the engine; this
  *   root is where they get wired) — all three stay absent when Gmail OAuth
  *   isn't configured (issue #151: optional, both-or-neither), and
- * - the six internal cron closures (queue drain, outbox drain, snooze wake,
- *   Gmail watch maintenance, Gmail reconcile sweep, IMAP fetch) — the count
+ * - the seven internal cron closures (queue drain, outbox drain, snooze wake,
+ *   Gmail watch maintenance, Gmail reconcile sweep, IMAP fetch, delivery
+ *   retry) — the count
  *   grew with HT-69/77/94/101 while this line still said "two",
  *
  * then hands them to {@link createAppHandler} (`./app.ts`) as one
@@ -61,6 +62,7 @@ import { createWebAuthnAuthProvider } from '../auth/webauthn-provider.js'
 import { resolveWebAuthnRp } from '../auth/webauthn-rp.js'
 import type { Db } from '../db/client.js'
 import { createPostgresDb } from '../db/postgres.js'
+import { runDeliveryWorker } from '../mail/delivery-worker.js'
 import { createGmailConnectService } from '../mail/gmail-connect.js'
 import { createGmailDisconnectService } from '../mail/gmail-disconnect.js'
 import { createGmailOAuthTokenService, type GmailOAuthTokenService } from '../mail/gmail-oauth.js'
@@ -714,6 +716,20 @@ export async function buildApp(
       // for. Only a run that touched nothing at all logs nothing.
       if (report.fetched > 0 || report.paused > 0 || report.failed > 0 || report.skipped > 0) {
         console.info(JSON.stringify({ event: 'imap_fetch', ...report }))
+      }
+      return report
+    },
+    // Outbound delivery-retry sweep. `selfEchoGuard` is the same guard the
+    // inbox API's own sends get above: a retried Gmail send echoes back into
+    // its mailbox exactly like a first attempt does.
+    runDeliveryRetry: async () => {
+      const report = await runDeliveryWorker({
+        store,
+        senderResolver,
+        selfEchoGuard: { mailboxStore, inboundDeliveryStore },
+      })
+      if (report.attempted > 0 || report.skipped > 0) {
+        console.info(JSON.stringify({ event: 'delivery_retry', ...report }))
       }
       return report
     },

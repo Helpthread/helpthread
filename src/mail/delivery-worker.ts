@@ -9,8 +9,8 @@
  * `QueueProvider`/`SchedulerProvider` — no scheduler adapter exists, and
  * CHARTER.md §4's provider-seam discipline is why this stays a pure function
  * of its dependencies rather than reaching for a platform primitive that is
- * not wired up. Scheduling it (Vercel Cron on an interval, or a future
- * `SchedulerProvider` adapter) is a one-line call to this function.
+ * not wired up. The composition root calls it from an every-minute Vercel Cron
+ * endpoint (`DELIVERY_RETRY_PATH`, `src/composition/app.ts`).
  *
  * ## What one sweep does
  *
@@ -71,6 +71,14 @@ const DEFAULT_STALE_AFTER_MS = 5 * 60_000
 /** Default cap on how many rows one sweep will attempt — a bound on a single invocation's work and blast radius, not a pagination scheme. */
 const DEFAULT_BATCH_SIZE = 50
 
+/**
+ * Default time after which one sweep stops STARTING deliveries. The function
+ * running it is killed at 50s (`maxDuration`, `vercel.json`) and one send may
+ * take 30s; being killed between the provider accepting a message and the row
+ * being marked `'sent'` is exactly what produces a duplicate email.
+ */
+const DEFAULT_START_BUDGET_MS = 15_000
+
 /** Dependencies `runDeliveryWorker` needs, injected so it stays testable against fakes/in-memory stores. */
 export interface DeliveryWorkerDeps {
   store: ConversationStore
@@ -106,6 +114,8 @@ export interface DeliveryWorkerOptions {
   leaseMs?: number
   /** Hard cap on rows attempted in this one call (default {@link DEFAULT_BATCH_SIZE}). */
   batchSize?: number
+  /** Stop starting new deliveries this long into the sweep; the rest wait for the next one (default {@link DEFAULT_START_BUDGET_MS}). */
+  startBudgetMs?: number
 }
 
 /** What one `runDeliveryWorker` call did, for logging/observability by whatever schedules it. */
@@ -134,6 +144,8 @@ export async function runDeliveryWorker(
   const staleAfterMs = options?.staleAfterMs ?? DEFAULT_STALE_AFTER_MS
   const leaseMs = options?.leaseMs ?? DEFAULT_LEASE_MS
   const batchSize = options?.batchSize ?? DEFAULT_BATCH_SIZE
+  const startBudgetMs = options?.startBudgetMs ?? DEFAULT_START_BUDGET_MS
+  const startedAt = Date.now()
 
   // Unlike before HT-101 Stage 2b-ii, the sender is no longer a single fixed
   // value known upfront — it varies per claimed row's own mailbox — so
@@ -148,6 +160,8 @@ export async function runDeliveryWorker(
   let skipped = 0
 
   for (const candidate of candidates) {
+    if (Date.now() - startedAt >= startBudgetMs) break
+
     const claimed = await deps.store.claimThreadForDelivery(candidate.id, leaseMs)
     if (claimed === null) {
       skipped++

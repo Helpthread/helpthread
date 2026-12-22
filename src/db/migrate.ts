@@ -2217,6 +2217,28 @@ CREATE INDEX IF NOT EXISTS conversations_customer_email_normalized_idx
 `
 
 /**
+ * Migration 035 — a retry schedule for outbound delivery
+ * (specs/mail/sending.md §3a).
+ *
+ * `delivery_attempts` counts delivery-lease claims; `next_delivery_attempt_at`
+ * is the earliest time the delivery worker may pick the row up again (`NULL` =
+ * no wait, `infinity` = never automatically). Both are written by
+ * `claimThreadForDelivery` (`src/store/conversations.ts`), which owns the
+ * backoff.
+ *
+ * The UPDATE parks every reply that is ALREADY unsent when this ships. Nothing
+ * retried them before, so without it the first scheduled sweep would email
+ * customers replies that failed weeks or months ago. They can still be resent
+ * by replaying the original request.
+ */
+const MIGRATION_035_DELIVERY_RETRY_SCHEDULE = `
+ALTER TABLE threads ADD COLUMN delivery_attempts integer NOT NULL DEFAULT 0;
+ALTER TABLE threads ADD COLUMN next_delivery_attempt_at timestamptz;
+UPDATE threads SET next_delivery_attempt_at = 'infinity'
+  WHERE direction = 'outbound' AND delivery_status IN ('pending', 'failed');
+`
+
+/**
  * Every migration, in the order they must apply. `id` is the sole ordering
  * key (ascending) — array position is not relied upon, so re-sorting this
  * array by accident is harmless. Exported (read-only) so
@@ -2395,6 +2417,11 @@ export const MIGRATIONS: readonly Migration[] = [
     id: 34,
     name: 'customer_email_lookup',
     sql: MIGRATION_034_CUSTOMER_EMAIL_LOOKUP,
+  },
+  {
+    id: 35,
+    name: 'delivery_retry_schedule',
+    sql: MIGRATION_035_DELIVERY_RETRY_SCHEDULE,
   },
 ]
 

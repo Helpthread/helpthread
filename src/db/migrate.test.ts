@@ -86,6 +86,7 @@ describe('migrate', () => {
       { id: 32, name: 'module_install_credential_escrow' },
       { id: 33, name: 'module_installs_cleanup_pending_state' },
       { id: 34, name: 'customer_email_lookup' },
+      { id: 35, name: 'delivery_retry_schedule' },
     ])
   })
 
@@ -130,6 +131,7 @@ describe('migrate', () => {
       { id: 32 },
       { id: 33 },
       { id: 34 },
+      { id: 35 },
     ])
   })
 
@@ -1853,6 +1855,35 @@ describe('migrate', () => {
         existing.id,
       ]),
     ).rejects.toThrow()
+  })
+
+  it('migration 035 parks replies that were already unsent, and leaves new ones eligible', async () => {
+    db = await createPgliteDb()
+    await migrate(db, { throughId: 34 })
+    const [conversation] = await db.query<{ id: string }>(
+      `INSERT INTO conversations (subject, customer_email)
+       VALUES ('Old', 'customer@example.test') RETURNING id`,
+    )
+    const insert = (status: string) =>
+      (db as Db).query(
+        `INSERT INTO threads (conversation_id, direction, from_address, body_text, author_kind, delivery_status)
+         VALUES ($1, 'outbound', 'support@example.test', 'x', 'agent', $2)`,
+        [conversation.id, status],
+      )
+    await insert('failed')
+    await insert('sent')
+    await migrate(db, { throughId: 35 })
+    await insert('failed')
+
+    const rows = await db.query<{ delivery_status: string; parked: boolean | null }>(
+      `SELECT delivery_status, next_delivery_attempt_at = 'infinity' AS parked
+       FROM threads ORDER BY created_at`,
+    )
+    expect(rows).toEqual([
+      { delivery_status: 'failed', parked: true },
+      { delivery_status: 'sent', parked: null },
+      { delivery_status: 'failed', parked: null },
+    ])
   })
 })
 

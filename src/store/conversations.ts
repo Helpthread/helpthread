@@ -496,6 +496,18 @@ export type ResolveDraftInput =
       resolvedByAgentId: string
     }
 
+/**
+ * Minutes to wait after each delivery claim before the delivery worker may
+ * automatically try the row again: the Nth entry follows the Nth claim. Once
+ * the list is used up the row is never retried automatically (it stays
+ * `'failed'` and an Agent can still resend it).
+ *
+ * The cap matters because a send that REPORTS failure may still have been
+ * accepted (a timeout, a dropped connection — `src/mail/send.ts`'s module
+ * doc), so unbounded retries could deliver one reply many times over.
+ */
+export const DELIVERY_RETRY_BACKOFF_MINUTES = [5, 30, 120, 360, 720]
+
 /** Persistence operations for conversations and their threads. See the module doc for the storage-layer policy this implements. */
 export interface ConversationStore {
   /**
@@ -655,6 +667,13 @@ export interface ConversationStore {
    * this row right now" and, if it needs to distinguish "already delivered"
    * from "genuinely in flight," re-read the row's `delivery_status` itself
    * (see `sendReply`'s honest-409 handling).
+   *
+   * A successful claim also counts the attempt and schedules the next
+   * automatic one ({@link DELIVERY_RETRY_BACKOFF_MINUTES}). Doing that at
+   * CLAIM time rather than when the outcome is recorded means an attempt that
+   * crashes mid-send still counts, so no row can be retried without bound. The
+   * schedule never blocks a claim itself: an Agent's own retry always goes
+   * through.
    */
   claimThreadForDelivery(threadId: string, leaseMs: number): Promise<StoredThread | null>
 
@@ -685,7 +704,10 @@ export interface ConversationStore {
    * from the conversation's CURRENT state would be exactly the silent
    * mail-semantics drift migration 003's envelope snapshot exists to
    * prevent, so such a row is left for manual/administrative handling
-   * instead of a worker guessing at it. Ordered oldest-`created_at`-first,
+   * instead of a worker guessing at it. Rows whose next scheduled attempt is
+   * still in the future, or that have used up their automatic attempts, are
+   * excluded too ({@link DELIVERY_RETRY_BACKOFF_MINUTES}), as are rows in a
+   * soft-deleted conversation (specs/mail/sending.md §5). Ordered oldest-`created_at`-first,
    * capped at `options.batchSize` — the worker's own batch limit, not an
    * over-fetch-by-one pagination trick (there is no pagination here; a
    * skipped row is simply picked up on the NEXT sweep).
@@ -1724,13 +1746,19 @@ export function createConversationStore(db: Db): ConversationStore {
       // load-bearing on its own.
       const rows = await db.query<ThreadRow>(
         `UPDATE threads
-         SET claimed_until = now() + ($2::double precision * interval '1 millisecond')
+         SET claimed_until = now() + ($2::double precision * interval '1 millisecond'),
+             delivery_attempts = delivery_attempts + 1,
+             next_delivery_attempt_at = CASE
+               WHEN delivery_attempts < cardinality($3::int[])
+               THEN now() + ($3::int[])[delivery_attempts + 1] * interval '1 minute'
+               ELSE 'infinity'
+             END
          WHERE id = $1 AND direction = 'outbound'
            AND (claimed_until IS NULL OR claimed_until < now())
            AND delivery_status IN ('pending', 'failed')
            AND draft_status IS DISTINCT FROM 'awaiting_review'
          RETURNING ${THREAD_COLUMNS}`,
-        [threadId, leaseMs],
+        [threadId, leaseMs, `{${DELIVERY_RETRY_BACKOFF_MINUTES.join(',')}}`],
       )
       return rows.length === 0 ? null : toStoredThread(rows[0])
     },
@@ -1808,7 +1836,12 @@ export function createConversationStore(db: Db): ConversationStore {
              )
            )
            AND (claimed_until IS NULL OR claimed_until < now())
+           AND (next_delivery_attempt_at IS NULL OR next_delivery_attempt_at <= now())
            AND draft_status IS DISTINCT FROM 'awaiting_review'
+           AND EXISTS (
+             SELECT 1 FROM conversations c
+             WHERE c.id = threads.conversation_id AND c.status <> 'deleted'
+           )
          ORDER BY created_at
          LIMIT $2`,
         [options.staleAfterMs, options.batchSize],

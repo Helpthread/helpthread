@@ -116,9 +116,17 @@ de-duplicates on the outbound `Message-ID`** (§4).
 adapter exists yet; §5). One call selects a bounded batch of eligible rows (`delivery_status
 = 'failed'`, or `'pending'` older than a staleness threshold, with a free lease and a stored
 envelope — rows predating the envelope snapshot are left for manual handling rather than
-guessed at), claims each in turn, and retries via the same "rebuild `OutboundEmail` from the
-row, send, mark" helper a keyed `sendReply` retry uses. Wiring a real schedule around it is
-deferred; at that point it is a one-line call, not a rewrite.
+guessed at, and rows in a deleted conversation are skipped), claims each in turn, and retries via the same "rebuild `OutboundEmail` from the
+row, send, mark" helper a keyed `sendReply` retry uses. An every-minute Vercel Cron calls it
+(`GET /api/v1/internal/cron/delivery-retry`).
+
+**Automatic retries back off and stop.** Each claim counts as an attempt and schedules the next
+one 5 minutes, 30 minutes, 2 hours, 6 hours, then 12 hours later; after that the row is never
+retried automatically and stays `failed` until an Agent resends it. The cap exists because
+delivery is at-least-once: a send that reported failure may have been accepted, so unbounded
+retries could deliver one reply many times. Attempts are counted at claim, not at outcome, so a
+send that crashes the process still uses one up. Replies already unsent when this schedule
+shipped (migration 035) are never picked up automatically: they may be months old.
 
 ## 4. What a sender provider must guarantee
 
@@ -193,9 +201,7 @@ that does not strictly exceed it.
 Deliberately narrow; each deferral has a named later home:
 
 - **Synchronous send only** — persist→send→mark runs inline within one `sendReply` call.
-  Retrying a stuck row is covered (§3a); what's deferred is wiring a real *schedule* around
-  that sweep (Vercel Cron, or a future `SchedulerProvider` adapter). Today it is only invoked
-  directly, never on a timer.
+  Retrying a stuck row is a separate scheduled sweep (§3a).
 - **Reply to an existing conversation only.** Agent-*initiated* new conversations are a
   separate later flow.
 - **`In-Reply-To`/`References` are caller-supplied ANCESTOR ids** (from the inbound message

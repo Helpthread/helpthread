@@ -17,8 +17,8 @@ into infrastructure they choose and control.
 > [Deploying](specs/deploy/single-project.md). Current work is tracked in the
 > [Helpthread OSS Roadmap](https://github.com/orgs/Helpthread/projects/1).
 >
-> Worth knowing before you deploy: it needs a **Vercel Pro** plan or above (five of the
-> six cron schedules run more than once a day, which Hobby does not allow), Gmail is the
+> Worth knowing before you deploy: it needs a **Vercel Pro** plan or above (six of the
+> seven cron schedules run more than once a day, which Hobby does not allow), Gmail is the
 > proven inbound path, and IMAP intake is still a draft spec
 > ([`specs/mail/mailbox-connection.md`](specs/mail/mailbox-connection.md)) with an open
 > question about transport-stable message ids.

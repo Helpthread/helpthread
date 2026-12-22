@@ -3,6 +3,7 @@ import { createPgliteDb, type Db, type Queryable } from '../db/client.js'
 import { migrate } from '../db/migrate.js'
 import {
   createConversationStore,
+  DELIVERY_RETRY_BACKOFF_MINUTES,
   type NewConversation,
   type NewThread,
   type SendEnvelope,
@@ -1166,6 +1167,79 @@ describe('createConversationStore', () => {
         batchSize: 50,
       })
       expect(eligible.map((t) => t.id)).not.toContain(appended.threadId)
+    })
+
+    it('backs off after each claim, then stops offering the row once its automatic attempts are used up', async () => {
+      const { db, store } = await freshStore()
+      const { conversationId } = await store.createConversation(newConversation())
+      const appended = await store.appendThread(
+        conversationId,
+        newThread({ deliveryStatus: 'failed', sendEnvelope: newEnvelope() }),
+      )
+      if (!appended.ok) throw new Error('unreachable')
+      const id = appended.threadId
+      const isEligible = async () =>
+        (await store.listDeliverableThreads({ staleAfterMs: 0, batchSize: 50 })).some(
+          (t) => t.id === id,
+        )
+
+      for (const minutes of DELIVERY_RETRY_BACKOFF_MINUTES) {
+        expect(await isEligible()).toBe(true)
+        expect(await store.claimThreadForDelivery(id, 30_000)).not.toBeNull()
+        await store.releaseThreadLease(id, 'failed')
+        expect(await isEligible()).toBe(false)
+
+        // Not a minute early...
+        await db.query(
+          "UPDATE threads SET next_delivery_attempt_at = next_delivery_attempt_at - ($1::int * interval '1 minute')",
+          [minutes - 1],
+        )
+        expect(await isEligible()).toBe(false)
+        // ...and due once the full wait has passed.
+        await db.query(
+          "UPDATE threads SET next_delivery_attempt_at = next_delivery_attempt_at - interval '1 minute'",
+        )
+      }
+
+      expect(await isEligible()).toBe(true)
+      await store.claimThreadForDelivery(id, 30_000)
+      await store.releaseThreadLease(id, 'failed')
+      const [row] = await db.query<{ parked: boolean }>(
+        "SELECT next_delivery_attempt_at = 'infinity' AS parked FROM threads WHERE id = $1",
+        [id],
+      )
+      expect(row.parked).toBe(true)
+      expect(await isEligible()).toBe(false)
+
+      // An Agent's own resend is never blocked by the schedule.
+      expect(await store.claimThreadForDelivery(id, 30_000)).not.toBeNull()
+    })
+
+    it('counts a claim whose outcome was never recorded, so a crashing send cannot loop', async () => {
+      const { db, store } = await freshStore()
+      const { conversationId } = await store.createConversation(newConversation())
+      const appended = await store.appendThread(
+        conversationId,
+        newThread({ sendEnvelope: newEnvelope() }),
+      )
+      if (!appended.ok) throw new Error('unreachable')
+      await store.claimThreadForDelivery(appended.threadId, 30_000)
+      // The process died: the lease expires with the row still 'pending'.
+      await db.query("UPDATE threads SET claimed_until = now() - interval '1 second'")
+
+      expect(await store.listDeliverableThreads({ staleAfterMs: 0, batchSize: 50 })).toEqual([])
+    })
+
+    it('excludes a failed reply in a deleted conversation', async () => {
+      const { store } = await freshStore()
+      const { conversationId } = await store.createConversation(newConversation())
+      await store.appendThread(
+        conversationId,
+        newThread({ deliveryStatus: 'failed', sendEnvelope: newEnvelope() }),
+      )
+      await store.deleteConversation(conversationId)
+
+      expect(await store.listDeliverableThreads({ staleAfterMs: 0, batchSize: 50 })).toEqual([])
     })
 
     it('respects batchSize as a hard cap, ordered oldest-created_at-first', async () => {
