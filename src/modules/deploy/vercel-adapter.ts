@@ -17,8 +17,8 @@
  *
  * Every method composes its request through {@link vercelFetch}, which
  * checks the allowlist BEFORE building the request. No code path in this
- * file reaches Vercel's API without passing that check. Adding a seventh
- * capability later means adding a seventh allowlist entry, deliberately, in
+ * file reaches Vercel's API without passing that check. Adding another
+ * capability later means adding another allowlist entry, deliberately, in
  * a diff a reviewer can see — not merely writing a new fetch call.
  *
  * ## Team-id binding
@@ -84,6 +84,7 @@ import type {
   DeployProvider,
   GetDeploymentStateInput,
   GetDeploymentStateResult,
+  GetProjectUrlInput,
   SetEnvVarsInput,
   UploadArtifactInput,
   UploadArtifactResult,
@@ -130,17 +131,15 @@ interface AllowlistEntry {
  * below; there is no entry here that isn't reachable from this file's own
  * code.
  *
- * UNVERIFIED AGAINST LIVE API: every path/version below (`/v10/projects`,
- * `/v2/files`, `/v13/deployments`, `/v10/projects/:id/env`, etc.) was
- * written from memory against Vercel's documented REST API shape, not
- * exercised against a real Vercel account. Before wiring this adapter to
- * production, confirm each path, its API version segment, and its
- * request/response shape against Vercel's current API reference (and a
- * live smoke test) — do not assume any of these are correct as written.
+ * Paths, versions, and request/response fields were checked on 2026-12-22
+ * against Vercel's published clients: `@vercel/sdk` 1.28.80, generated from
+ * its API reference, and `@vercel/client` 19.1.7, which the Vercel CLI
+ * deploys with. STILL UNVERIFIED AGAINST A LIVE ACCOUNT: run a smoke test
+ * before relying on this in production.
  */
 const ALLOWLIST: readonly AllowlistEntry[] = [
   // createProject
-  { method: 'POST', pathPattern: /^\/v10\/projects$/ },
+  { method: 'POST', pathPattern: /^\/v11\/projects$/ },
   // uploadArtifact (one call per file)
   { method: 'POST', pathPattern: /^\/v2\/files$/ },
   // createDeployment
@@ -149,8 +148,10 @@ const ALLOWLIST: readonly AllowlistEntry[] = [
   { method: 'GET', pathPattern: /^\/v13\/deployments\/[^/]+$/ },
   // setEnvVars (one call per var)
   { method: 'POST', pathPattern: /^\/v10\/projects\/[^/]+\/env$/ },
+  // getProjectUrl
+  { method: 'GET', pathPattern: /^\/v9\/projects\/[^/]+\/domains$/ },
   // deleteProject
-  { method: 'DELETE', pathPattern: /^\/v10\/projects\/[^/]+$/ },
+  { method: 'DELETE', pathPattern: /^\/v9\/projects\/[^/]+$/ },
 ]
 
 function assertAllowlisted(method: HttpMethod, pathname: string): void {
@@ -376,7 +377,7 @@ async function vercelFetch(
     }
     // A same-host redirect is NOT automatically a same-PATH redirect — a
     // compromised or MITM'd api.vercel.com could answer an allowlisted
-    // `POST /v10/projects` with `302 Location: /v1/teams/<team>/members`,
+    // `POST /v11/projects` with `302 Location: /v1/teams/<team>/members`,
     // and `requestInit` still carries the original team-admin Authorization
     // header. The host check above only rules out exfiltrating that header
     // to a foreign origin; it says nothing about which Vercel endpoint the
@@ -513,9 +514,17 @@ export function createVercelDeployProvider(config: VercelAdapterConfig): DeployP
   return {
     async createProject(input: CreateProjectInput): Promise<CreateProjectResult> {
       assertTeam(input.teamId)
-      const { status, ok, text } = await vercelFetch(config, 'POST', '/v10/projects', {
+      const { status, ok, text } = await vercelFetch(config, 'POST', '/v11/projects', {
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: input.name }),
+        body: JSON.stringify({
+          name: input.name,
+          framework: null,
+          // Keeps previews and per-deployment URLs behind a Vercel login but
+          // leaves the project's production domain public. Set explicitly
+          // because a stricter team default would put the module's webhook
+          // address behind that login too.
+          ssoProtection: { deploymentType: 'prod_deployment_urls_and_all_previews' },
+        }),
       })
       if (!ok) throw apiError('createProject', status, text)
       const body = parseJsonObject(text)
@@ -527,8 +536,18 @@ export function createVercelDeployProvider(config: VercelAdapterConfig): DeployP
       assertSafeId(input.projectId, 'projectId')
       assertPrebuiltArtifactOnly(input.files)
 
+      // Only the prebuilt output is deployed. A release also carries its
+      // sources for auditing, and handing Vercel `package.json` or `api/*.ts`
+      // would invite it to build them (module doc, "Prebuilt output only").
+      const deployable = input.files.filter((file) => file.path.startsWith('.vercel/output/'))
+      if (!deployable.some((file) => file.path === '.vercel/output/config.json')) {
+        throw new HostileArtifactError(
+          "refusing artifact: it contains no '.vercel/output/config.json', so there is no prebuilt output to deploy",
+        )
+      }
+
       const manifest: UploadManifestEntry[] = []
-      for (const file of input.files) {
+      for (const file of deployable) {
         const sha = createHash('sha1').update(file.data).digest('hex')
         const { status, ok, text } = await vercelFetch(config, 'POST', '/v2/files', {
           headers: {
@@ -550,10 +569,15 @@ export function createVercelDeployProvider(config: VercelAdapterConfig): DeployP
       const manifest = decodeUploadId(input.uploadId)
 
       const { status, ok, text } = await vercelFetch(config, 'POST', '/v13/deployments', {
+        // Without this Vercel treats the upload as source and builds it.
+        searchParams: { prebuilt: '1' },
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          // Required by the API, but overridden by `project`.
+          name: input.projectId,
           project: input.projectId,
-          target: input.target,
+          // A preview is expressed by omitting `target`.
+          ...(input.target === 'production' ? { target: input.target } : {}),
           files: manifest,
           // Non-negotiable condition 4, belt and suspenders: never let a
           // build run, regardless of anything an artifact or a Vercel-side
@@ -591,7 +615,13 @@ export function createVercelDeployProvider(config: VercelAdapterConfig): DeployP
       if (!ok) throw apiError('getDeploymentState', status, text)
       const body = parseJsonObject(text)
       const readyState = requireString(body, 'readyState', 'getDeploymentState')
-      const result: GetDeploymentStateResult = { state: mapReadyState(readyState) }
+      let state = mapReadyState(readyState)
+      // A production deployment is READY moments before the project's public
+      // domain points at it. Until then a request to that domain would miss it.
+      if (state === 'ready' && body.target === 'production' && !body.aliasAssigned) {
+        state = body.aliasError ? 'error' : 'building'
+      }
+      const result: GetDeploymentStateResult = { state }
       const url = body.url
       if (typeof url === 'string' && url.length > 0) {
         result.url = withScheme(url)
@@ -608,6 +638,8 @@ export function createVercelDeployProvider(config: VercelAdapterConfig): DeployP
           'POST',
           `/v10/projects/${encodeURIComponent(input.projectId)}/env`,
           {
+            // Overwrite, so a retry can set again what a failed attempt already set.
+            searchParams: { upsert: 'true' },
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               key: v.key,
@@ -641,13 +673,31 @@ export function createVercelDeployProvider(config: VercelAdapterConfig): DeployP
       }
     },
 
+    async getProjectUrl(input: GetProjectUrlInput): Promise<string | null> {
+      assertTeam(input.teamId)
+      assertSafeId(input.projectId, 'projectId')
+      const { status, ok, text } = await vercelFetch(
+        config,
+        'GET',
+        `/v9/projects/${encodeURIComponent(input.projectId)}/domains`,
+        { searchParams: { production: 'true', redirects: 'false', verified: 'true' } },
+      )
+      if (!ok) throw apiError('getProjectUrl', status, text)
+      const { domains } = parseJsonObject(text)
+      if (!Array.isArray(domains)) {
+        throw new VercelAdapterError("vercel-adapter: getProjectUrl response missing 'domains'")
+      }
+      if (domains.length === 0) return null
+      return withScheme(requireString(domains[0], 'name', 'getProjectUrl'))
+    },
+
     async deleteProject(input: DeleteProjectInput): Promise<void> {
       assertTeam(input.teamId)
       assertSafeId(input.projectId, 'projectId')
       const { status, ok, text } = await vercelFetch(
         config,
         'DELETE',
-        `/v10/projects/${encodeURIComponent(input.projectId)}`,
+        `/v9/projects/${encodeURIComponent(input.projectId)}`,
       )
       if (!ok) throw apiError('deleteProject', status, text)
     },

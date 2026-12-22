@@ -26,6 +26,7 @@ import type {
   DeployProvider,
   GetDeploymentStateInput,
   GetDeploymentStateResult,
+  GetProjectUrlInput,
   SetEnvVarsInput,
   UploadArtifactInput,
   UploadArtifactResult,
@@ -33,9 +34,11 @@ import type {
 import {
   BUILD_POLL_MAX_ATTEMPTS,
   createModuleInstallHandler,
+  ENV_API_URL,
   ENV_ASSISTANT_TOKEN,
   ENV_WEBHOOK_SECRET,
   type ExtractArtifactFn,
+  INSTALL_MAX_ATTEMPTS,
   type InstallCatalogClient,
   type ModuleInstallerDeps,
   type ModuleInstallJob,
@@ -68,6 +71,13 @@ function moduleConfig(): ModuleConfigV1 {
     schemaVersion: 1,
     module: 'qa-scoring',
     env: [
+      {
+        name: ENV_API_URL,
+        required: true,
+        sensitive: false,
+        owner: 'engine-managed',
+        description: 'helpdesk url',
+      },
       {
         name: ENV_ASSISTANT_TOKEN,
         required: true,
@@ -108,6 +118,7 @@ function createFakeDeployProvider(opts: { buildStates?: DeploymentState[] } = {}
     uploadArtifact: 0,
     createDeployment: 0,
     getDeploymentState: 0,
+    getProjectUrl: 0,
     setEnvVars: 0,
     deleteProject: 0,
   }
@@ -133,7 +144,7 @@ function createFakeDeployProvider(opts: { buildStates?: DeploymentState[] } = {}
       deploymentSeq += 1
       return {
         deploymentId: `dep_${deploymentSeq}`,
-        url: `https://module-${deploymentSeq}.example.test`,
+        url: `https://deployment-${deploymentSeq}.example.test`,
       }
     },
     async getDeploymentState(_input: GetDeploymentStateInput): Promise<GetDeploymentStateResult> {
@@ -145,6 +156,10 @@ function createFakeDeployProvider(opts: { buildStates?: DeploymentState[] } = {}
     async setEnvVars(input: SetEnvVarsInput): Promise<void> {
       calls.setEnvVars += 1
       setEnvVarsCalls.push(input.vars)
+    },
+    async getProjectUrl(_input: GetProjectUrlInput): Promise<string | null> {
+      calls.getProjectUrl += 1
+      return `https://module-${projectSeq}.example.test`
     },
     async deleteProject(_input: DeleteProjectInput): Promise<void> {
       calls.deleteProject += 1
@@ -251,6 +266,7 @@ describe('createModuleInstallHandler', () => {
       catalog: fakeCatalog(),
       createDeployProvider: () => provider,
       extractArtifact: fakeExtractArtifact,
+      publicBaseUrl: 'https://desk.example.test',
       encryptionKey: CREDENTIAL_KEY,
       // Never actually called by the fake deploy provider's default
       // `buildStates: ['ready']` (one poll always sees the build already
@@ -298,13 +314,23 @@ describe('createModuleInstallHandler', () => {
 
     const vars = setEnvVarsCalls[0]
     const varNames = vars.map((v) => v.key).sort()
-    expect(varNames).toEqual([ENV_ASSISTANT_TOKEN, ENV_WEBHOOK_SECRET, 'THIRD_PARTY_KEY'].sort())
+    // Literal names on purpose: released modules read exactly these.
+    expect(varNames).toEqual([
+      'HELPDESK_API_URL',
+      'HELPDESK_ASSISTANT_TOKEN',
+      'THIRD_PARTY_KEY',
+      'WEBHOOK_SIGNING_SECRET',
+    ])
+    expect(vars.find((v) => v.key === 'HELPDESK_API_URL')?.value).toBe('https://desk.example.test')
     expect(vars.find((v) => v.key === 'THIRD_PARTY_KEY')?.value).toBe('operator-value')
 
     const endpoints = await fixtures.webhookEndpoints.list()
     expect(endpoints).toHaveLength(1)
     expect(endpoints[0].status).toBe('active')
     expect(endpoints[0].module).toBe('qa-scoring')
+    // The project's stable address plus the handler path, never the
+    // deployment's own URL.
+    expect(endpoints[0].url).toBe('https://module-1.example.test/api/hook')
 
     const assistants = await fixtures.assistants.list()
     expect(assistants).toHaveLength(1)
@@ -699,6 +725,72 @@ describe('createModuleInstallHandler', () => {
     expect(endpoints).toHaveLength(0)
   })
 
+  it('retries an unreachable module, and only fails the install once attempts run out', async () => {
+    const enqueued: ModuleInstallJob[] = []
+    const fixtures = await freshFixtures()
+    const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
+    const { provider } = createFakeDeployProvider()
+    const handler = createModuleInstallHandler(
+      baseDeps(fixtures, provider, {
+        challenge: { send: async () => ({ status: 404, body: '' }) },
+        enqueueInstallJob: async (job) => {
+          enqueued.push(job)
+        },
+      }),
+    )
+
+    // Earlier steps used up the queue's attempts; the challenge still gets its own.
+    const first = makeMessage(
+      { installId: install.id, operatorEnvVars: { THIRD_PARTY_KEY: 'x' } },
+      INSTALL_MAX_ATTEMPTS,
+    )
+    expect(await handler(first)).toEqual({ kind: 'ack' })
+    for (let tries = 2; tries < INSTALL_MAX_ATTEMPTS; tries++) {
+      expect(await handler(makeMessage(enqueued[enqueued.length - 1]))).toEqual({ kind: 'ack' })
+    }
+    expect(enqueued).toHaveLength(INSTALL_MAX_ATTEMPTS - 1)
+    expect((await fixtures.installs.get(install.id))?.state).toBe('bootstrap_pending')
+
+    const last = await handler(makeMessage(enqueued[enqueued.length - 1]))
+    expect(last.kind).toBe('deadLetter')
+    expect((await fixtures.installs.get(install.id))?.state).toBe('verification_failed')
+    expect(await fixtures.webhookEndpoints.list()).toHaveLength(0)
+  })
+
+  it.each([
+    ['has no public address yet', async () => null],
+    [
+      'address lookup fails',
+      async () => {
+        throw new Error('HTTP 503')
+      },
+    ],
+  ])('keeps polling a ready deployment whose project %s', async (_name, getProjectUrl) => {
+    const fixtures = await freshFixtures()
+    const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
+    const { provider } = createFakeDeployProvider()
+    const enqueued: ModuleInstallJob[] = []
+    const handler = createModuleInstallHandler(
+      baseDeps(
+        fixtures,
+        { ...provider, getProjectUrl },
+        {
+          enqueueInstallJob: async (job) => {
+            enqueued.push(job)
+          },
+        },
+      ),
+    )
+
+    const result = await handler(
+      makeMessage({ installId: install.id, operatorEnvVars: { THIRD_PARTY_KEY: 'x' } }),
+    )
+
+    expect(result).toEqual({ kind: 'ack' })
+    expect(enqueued).toHaveLength(1)
+    expect((await fixtures.installs.get(install.id))?.state).toBe('build_pending')
+  })
+
   it('a challenge failure prevents activation and leaves a previously-verified endpoint live', async () => {
     const fixtures = await freshFixtures()
 
@@ -910,11 +1002,19 @@ describe('createModuleInstallHandler', () => {
         return fixtures.assistants.patch(id, patch)
       },
     }
-    const deps = baseDeps(fixtures, provider, { assistants: flakyAssistants })
+    const enqueued: ModuleInstallJob[] = []
+    const deps = baseDeps(fixtures, provider, {
+      assistants: flakyAssistants,
+      enqueueInstallJob: async (job) => {
+        enqueued.push(job)
+      },
+    })
+    // On the queue's last attempt, where a plain `retry` would be dropped.
     const result = await createModuleInstallHandler(deps)(
-      makeMessage({ installId: install.id, operatorEnvVars: {} }),
+      makeMessage({ installId: install.id, operatorEnvVars: {} }, INSTALL_MAX_ATTEMPTS),
     )
-    expect(result.kind).toBe('retry')
+    expect(result).toEqual({ kind: 'ack' })
+    expect(enqueued).toHaveLength(1)
 
     const afterFailedCleanup = await fixtures.installs.get(install.id)
     expect(afterFailedCleanup?.state).toBe('cleanup_pending')
@@ -939,15 +1039,48 @@ describe('createModuleInstallHandler', () => {
       await fixtures.installs.release(install.id, reclaimed.install.leaseToken)
     }
 
-    // A later delivery retries the SAME cleanup — this time it succeeds —
+    // The fresh job retries the SAME cleanup — this time it succeeds —
     // and only THEN reaches the real terminal state.
     const recoveredDeps = baseDeps(fixtures, provider, { assistants: flakyAssistants })
-    const recovered = await createModuleInstallHandler(recoveredDeps)(
-      makeMessage({ installId: install.id, operatorEnvVars: {} }),
-    )
+    const recovered = await createModuleInstallHandler(recoveredDeps)(makeMessage(enqueued[0]))
     expect(recovered.kind).toBe('deadLetter')
     const final = await fixtures.installs.get(install.id)
     expect(final?.state).toBe('build_failed')
+    expect((await fixtures.assistants.list())[0].status).toBe('disabled')
+  })
+
+  it('a database error while cleanup starts hands the cleanup to a fresh job', async () => {
+    const fixtures = await freshFixtures()
+    const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
+    const { provider } = createFakeDeployProvider({ buildStates: ['error'] })
+    let failOnce = true
+    const flakyInstalls: ModuleInstallStore = {
+      ...fixtures.installs,
+      listEvents: async (id) => {
+        const events = await fixtures.installs.listEvents(id)
+        if (failOnce && events.some((e) => e.toState === 'cleanup_pending')) {
+          failOnce = false
+          throw new Error('simulated transient DB failure')
+        }
+        return events
+      },
+    }
+    const enqueued: ModuleInstallJob[] = []
+    const handler = createModuleInstallHandler(
+      baseDeps(fixtures, provider, {
+        installs: flakyInstalls,
+        enqueueInstallJob: async (job) => {
+          enqueued.push(job)
+        },
+      }),
+    )
+
+    const first = makeMessage({ installId: install.id, operatorEnvVars: {} }, INSTALL_MAX_ATTEMPTS)
+    expect(await handler(first)).toEqual({ kind: 'ack' })
+    expect((await fixtures.installs.get(install.id))?.state).toBe('cleanup_pending')
+
+    expect((await handler(makeMessage(enqueued[0]))).kind).toBe('deadLetter')
+    expect((await fixtures.installs.get(install.id))?.state).toBe('build_failed')
     expect((await fixtures.assistants.list())[0].status).toBe('disabled')
   })
 
@@ -1222,12 +1355,12 @@ describe('createModuleInstallHandler', () => {
     const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
     const { provider } = createFakeDeployProvider()
 
-    // The fake deploy provider's first deployment is always
-    // `https://module-1.example.test` — pre-register an endpoint at that
+    // The fake deploy provider's first project always serves its handler at
+    // `https://module-1.example.test/api/hook` — pre-register an endpoint at that
     // SAME url under a DIFFERENT secret (an operator-registered endpoint,
     // or a re-provisioned install after rotation).
     const preexisting = await fixtures.webhookEndpoints.create({
-      url: 'https://module-1.example.test',
+      url: 'https://module-1.example.test/api/hook',
       secret: 'someone-elses-secret',
       events: [],
       module: 'a-different-module',

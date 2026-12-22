@@ -88,9 +88,10 @@ afterEach(() => {
 describe('runInstall: full success path (fake catalog + locally-signed fixture artifact)', () => {
   it('downloads, verifies, extracts, and prints the env summary', async () => {
     const keypair = makeTestKeypair()
+    // Wrapped in `<module>-<version>/`, the way real releases ship.
     const tarball = buildTarGz([
       regularFile(
-        'module.config.json',
+        'fixture-module-1.0.0/module.config.json',
         JSON.stringify({
           schemaVersion: 1,
           module: 'fixture-module',
@@ -112,7 +113,7 @@ describe('runInstall: full success path (fake catalog + locally-signed fixture a
           ],
         }),
       ),
-      regularFile('index.js', 'console.log("hi")'),
+      regularFile('fixture-module-1.0.0/index.js', 'console.log("hi")'),
     ])
     const sha256 = sha256Hex(tarball)
     const manifest = canonicalizeManifest({
@@ -199,7 +200,7 @@ describe('runInstall: full success path (fake catalog + locally-signed fixture a
     expect(printed).toContain('You supply these:')
     expect(printed).toContain('OPERATOR_KEY')
     expect(printed).toContain('ENGINE_TOKEN')
-    expect(printed).toContain('vercel deploy --prebuilt')
+    expect(printed).toContain('vercel deploy --prebuilt --prod')
   })
 })
 

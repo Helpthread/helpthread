@@ -187,11 +187,18 @@ const DEFAULT_CAPS: ExtractCaps = {
  * non-empty destination could mean a partially-extracted or hostile
  * pre-seeded directory — the caller decides whether to create/clear it
  * first, this function never does).
+ *
+ * A release may wrap its whole project in one directory, so that a plain
+ * `tar -xzf` never strews files across the operator's cwd. Pass that
+ * directory's exact name as `wrapperDir` (see {@link releaseWrapperDir}) and
+ * it is stripped, but only when EVERY entry sits under it. The name comes
+ * from the caller's verified manifest, never from the archive itself.
  */
 export async function safeExtract(
   tarballBytes: Buffer,
   destDir: string,
   caps: ExtractCaps = DEFAULT_CAPS,
+  wrapperDir?: string,
 ): Promise<string[]> {
   // `lstat`, not `stat`: a symlinked destination passes an `isDirectory()`
   // check while every containment check below reasons about the LINK's
@@ -245,7 +252,7 @@ export async function safeExtract(
   // Entries are validated in full before anything is written, so a
   // refusal partway through the archive never leaves a partially-written
   // tree behind.
-  const toWrite: { fullPath: string; data: Buffer }[] = []
+  const toWrite: { name: string; data: Buffer }[] = []
 
   for (const { entry, data } of readTarEntries(tar)) {
     entryCount += 1
@@ -331,16 +338,36 @@ export async function safeExtract(
       )
     }
 
-    toWrite.push({ fullPath: resolved, data })
+    toWrite.push({ name: dedupeKey, data })
   }
 
-  for (const { fullPath, data } of toWrite) {
+  // Safe after the checks above: every name is already free of `..` and
+  // normalized, so dropping its first segment cannot make it escape.
+  const wrapperPrefix = wrapperDir === undefined ? undefined : `${wrapperDir}/`
+  const isWrapped =
+    wrapperPrefix !== undefined &&
+    [...seenNames].every((name) => name === wrapperDir || name.startsWith(wrapperPrefix))
+
+  if (isWrapped && toWrite.some(({ name }) => name === wrapperDir)) {
+    throw new UnsafeArchiveError(
+      `archive entry '${wrapperDir}' is a file, not the release directory`,
+    )
+  }
+
+  for (const { name, data } of toWrite) {
+    const relativeName = isWrapped ? name.slice(wrapperPrefix.length) : name
+    const fullPath = path.resolve(resolvedDest, relativeName)
     fs.mkdirSync(path.dirname(fullPath), { recursive: true })
     fs.writeFileSync(fullPath, data)
     written.push(fullPath)
   }
 
   return written
+}
+
+/** The directory a release wraps its project in, `<module>-<version>`: the `wrapperDir` {@link safeExtract} strips. */
+export function releaseWrapperDir(moduleSlug: string, version: string): string {
+  return `${moduleSlug}-${version}`
 }
 
 /** SHA-256 of `bytes`, lowercase hex — the exact hash form {@link import('./manifest.js').ManifestV1.artifactSha256} uses. */

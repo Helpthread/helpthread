@@ -232,6 +232,55 @@ describe('safeExtract: happy path (control case proving the refusals above are r
   })
 })
 
+describe('safeExtract: release wrapper directory', () => {
+  const wrapped = [
+    regularFile('mod-1.0.0/module.config.json', '{}'),
+    regularFile('mod-1.0.0/src/a.ts', 'a'),
+  ]
+
+  async function extractedPaths(tar: Buffer, wrapperDir?: string): Promise<string[]> {
+    const written = await safeExtract(tar, destDir, undefined, wrapperDir)
+    return written.map((p) => path.relative(destDir, p)).sort()
+  }
+
+  it('strips the named directory when every entry sits under it', async () => {
+    expect(await extractedPaths(buildTarGz(wrapped), 'mod-1.0.0')).toEqual([
+      'module.config.json',
+      'src/a.ts',
+    ])
+  })
+
+  it('leaves an unwrapped archive alone', async () => {
+    const tar = buildTarGz([regularFile('module.config.json', '{}')])
+    expect(await extractedPaths(tar, 'mod-1.0.0')).toEqual(['module.config.json'])
+  })
+
+  it('strips nothing when any entry sits outside the directory', async () => {
+    const mixed = buildTarGz([...wrapped, regularFile('stray.txt', 'x')])
+    expect(await extractedPaths(mixed, 'mod-1.0.0')).toContain('mod-1.0.0/module.config.json')
+  })
+
+  it('does not strip a directory named for a different version', async () => {
+    expect(await extractedPaths(buildTarGz(wrapped), 'mod-2.0.0')).toContain('mod-1.0.0/src/a.ts')
+  })
+
+  it.each(['mod-1.0.0', 'mod-1.0.0/'])(
+    'refuses a file named %s where the directory should be, before writing anything',
+    async (name) => {
+      const tar = buildTarGz([...wrapped, regularFile(name, 'x')])
+      await expect(safeExtract(tar, destDir, undefined, 'mod-1.0.0')).rejects.toThrow(/is a file/)
+      expect(fs.readdirSync(destDir)).toEqual([])
+    },
+  )
+
+  it('still refuses traversal hidden behind the wrapper', async () => {
+    const tar = buildTarGz([regularFile('mod-1.0.0/../evil.txt', 'x')])
+    await expect(safeExtract(tar, destDir, undefined, 'mod-1.0.0')).rejects.toThrow(
+      /path-traversal/,
+    )
+  })
+})
+
 describe('sha256Hex', () => {
   it('hashes bytes to lowercase hex', () => {
     expect(sha256Hex(Buffer.from(''))).toBe(

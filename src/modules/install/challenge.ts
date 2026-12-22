@@ -35,8 +35,9 @@
  * inventing one. The SAME envelope and signature scheme
  * `../../webhooks/delivery.ts` uses for a real delivery
  * (`X-Helpthread-Event`, `X-Helpthread-Delivery`, `X-Helpthread-Signature` —
- * see {@link signWebhookPayload}), with `type: 'module.challenge'` and a body
- * of `{ nonce }`.
+ * see {@link signWebhookPayload}), with a body of
+ * `{ "type": "module.challenge", "nonce": "<hex>" }`. The type is in the body,
+ * not only the event header, because only the body is signed.
  *
  * The deployed module verifies that inbound signature exactly as it would a
  * real delivery's, then responds `200` with `{ signature: <hex
@@ -45,9 +46,8 @@
  * byte-by-byte comparison against a secret-derived value leaks timing a
  * probing attacker could use to forge a response one byte at a time.
  *
- * A later change formalizing the module-authoring contract (an SDK a module
- * imports) should treat this file's wire shape as the source of truth — it is
- * not currently pinned in any `specs/` document.
+ * Module authors read this contract in `docs/modules/packaging.md`; keep the
+ * two in step.
  *
  * ## SSRF posture
  *
@@ -212,7 +212,7 @@ export async function verifyEndpointPossession(
   const send = deps.send ?? sendChallengeRequest
   const nonce = deps.nonce ?? generateChallengeNonce()
 
-  const body = JSON.stringify({ nonce })
+  const body = JSON.stringify({ type: CHALLENGE_EVENT_TYPE, nonce })
   const timestampSeconds = Math.floor(Date.now() / 1000)
   const headers = {
     'X-Helpthread-Event': CHALLENGE_EVENT_TYPE,

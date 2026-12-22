@@ -43,7 +43,7 @@ describe('verifyEndpointPossession', () => {
       { send, nonce: 'fixed-nonce' },
     )
 
-    expect(JSON.parse(capturedBody)).toEqual({ nonce: 'fixed-nonce' })
+    expect(JSON.parse(capturedBody)).toEqual({ type: CHALLENGE_EVENT_TYPE, nonce: 'fixed-nonce' })
     expect(capturedHeaders['X-Helpthread-Event']).toBe(CHALLENGE_EVENT_TYPE)
     expect(capturedHeaders['X-Helpthread-Delivery']).toBeTruthy()
     expect(capturedHeaders['X-Helpthread-Signature']).toBeTruthy()

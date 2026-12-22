@@ -106,9 +106,8 @@
  * ## Candidate-then-cutover, concretely
  *
  * `../deploy/provider.ts` has no promote/alias call — `createDeployment` is
- * the only way to make a deployment reachable, so traffic to the
- * deployment's OWN url exists the moment `build_pending` resolves to
- * `'ready'`. What this file controls, and what the non-negotiable condition
+ * the only way to make a deployment reachable, so the module's URL can take
+ * traffic the moment `build_pending` resolves to `'ready'`. What this file controls, and what the non-negotiable condition
  * actually protects against ("a mistyped or hostile URL silently receives
  * another customer's conversation events"), is whether that URL is ever
  * REGISTERED to receive real conversation events. No `webhook_endpoints` row
@@ -144,8 +143,13 @@ import type {
 import { decrypt, encrypt } from '../../store/token-crypto.js'
 import type { VercelConnectionStore } from '../../store/vercel-connection.js'
 import type { WebhookEndpointStore } from '../../store/webhook-endpoints.js'
-import { type ModuleConfigV1, parseModuleConfig, safeExtract } from '../artifact/index.js'
-import type { DeployFile, DeployProvider } from '../deploy/provider.js'
+import {
+  type ModuleConfigV1,
+  parseModuleConfig,
+  releaseWrapperDir,
+  safeExtract,
+} from '../artifact/index.js'
+import type { DeployFile, DeploymentState, DeployProvider } from '../deploy/provider.js'
 import { type VerifyEndpointPossessionDeps, verifyEndpointPossession } from './challenge.js'
 
 // --- job payload -------------------------------------------------------
@@ -179,6 +183,11 @@ export interface ModuleInstallJob {
    * delivery that ever reaches `build_pending`.
    */
   buildPollAttempts?: number
+  /**
+   * How many times the possession challenge has gone unanswered, carried the
+   * same way and for the same reason as {@link buildPollAttempts}.
+   */
+  challengeAttempts?: number
 }
 
 // --- dependencies --------------------------------------------------------
@@ -225,6 +234,7 @@ export interface InstallCatalogClient {
 /** Extracts an already-downloaded artifact into deployable files plus its parsed `module.config.json` — the one filesystem-touching step in this file, isolated behind a seam so tests never need a real `.tar.gz` (module brief: "fakes for deploy provider + catalog + queue"). Production's default (`defaultExtractArtifact`, below) is a thin wrapper over `../artifact/extract.ts`'s `safeExtract`. */
 export type ExtractArtifactFn = (
   tarballBytes: Buffer,
+  release: { moduleSlug: string; version: string },
 ) => Promise<{ files: DeployFile[]; moduleConfig: ModuleConfigV1 }>
 
 /** Dependencies {@link createModuleInstallHandler} needs. */
@@ -253,6 +263,8 @@ export interface ModuleInstallerDeps {
    * of the SAME install.
    */
   enqueueInstallJob(job: ModuleInstallJob, delaySeconds: number): Promise<void>
+  /** This deployment's public origin, no trailing slash — handed to every module as {@link ENV_API_URL}. */
+  publicBaseUrl: string
   /** 32-byte key encrypting the transiently-carried plaintext credentials escrowed in `module_install_credential_escrow` (module doc's "Credentials" section) — decoded once at the composition root via `../../store/token-crypto.ts`'s `decodeEncryptionKey`, same convention as every other store in this codebase that calls `encrypt`/`decrypt` directly. */
   encryptionKey: Buffer
 }
@@ -417,10 +429,18 @@ async function loadEngineManagedVarNames(
 
 // --- well-known engine-managed env vars ------------------------------------
 
+// These names are the contract with every module (docs/modules/packaging.md):
+// released modules already read them, so renaming one breaks installs.
+
+/** Env var name a module reads this deployment's base URL from. */
+export const ENV_API_URL = 'HELPDESK_API_URL'
 /** Env var name a module reads its Assistant bearer token from — see `../../auth/assistant-token.ts`. */
-export const ENV_ASSISTANT_TOKEN = 'HELPTHREAD_ASSISTANT_TOKEN'
+export const ENV_ASSISTANT_TOKEN = 'HELPDESK_ASSISTANT_TOKEN'
 /** Env var name a module reads its webhook signing secret from — the SAME value later stored (re-encrypted) on the real `webhook_endpoints` row once `../install/challenge.ts` verifies possession of it. */
-export const ENV_WEBHOOK_SECRET = 'HELPTHREAD_WEBHOOK_SECRET'
+export const ENV_WEBHOOK_SECRET = 'WEBHOOK_SIGNING_SECRET'
+
+/** Where every module serves its webhook handler, relative to its base URL — part of the same contract. */
+export const MODULE_WEBHOOK_PATH = '/api/hook'
 
 // --- default artifact extraction -------------------------------------------
 
@@ -439,6 +459,7 @@ export const ENV_WEBHOOK_SECRET = 'HELPTHREAD_WEBHOOK_SECRET'
  */
 export async function defaultExtractArtifact(
   tarballBytes: Buffer,
+  release: { moduleSlug: string; version: string },
 ): Promise<{ files: DeployFile[]; moduleConfig: ModuleConfigV1 }> {
   const { mkdtemp, readFile, rm, stat } = await import('node:fs/promises')
   const os = await import('node:os')
@@ -446,7 +467,12 @@ export async function defaultExtractArtifact(
 
   const dir = await mkdtemp(path.join(os.tmpdir(), 'ht-module-install-'))
   try {
-    const written = await safeExtract(tarballBytes, dir)
+    const written = await safeExtract(
+      tarballBytes,
+      dir,
+      undefined,
+      releaseWrapperDir(release.moduleSlug, release.version),
+    )
     const files: DeployFile[] = []
     for (const fullPath of written) {
       const info = await stat(fullPath)
@@ -763,7 +789,18 @@ async function failInstall(
   if (!result.ok) {
     return { kind: 'deadLetter', reason: reasonCode }
   }
-  return finalizeCleanup(deps, result.install)
+  const outcome = await finalizeCleanup(deps, result.install).catch(
+    (): QueueHandlerResult => ({ kind: 'retry' }),
+  )
+  if (outcome.kind !== 'retry') return outcome
+  await deps.installs.release(install.id, result.install.leaseToken).catch(() => {})
+  // Hand the rest of the cleanup to a fresh job. This one may be on its last
+  // attempt, and the module's access must still get turned off.
+  await deps.enqueueInstallJob(
+    { installId: install.id, operatorEnvVars: {} },
+    outcome.backoffSeconds ?? 0,
+  )
+  return { kind: 'ack' }
 }
 
 /**
@@ -1028,7 +1065,10 @@ async function stepArtifactUploaded(
   let moduleConfig: ModuleConfigV1
   try {
     const extract = deps.extractArtifact ?? defaultExtractArtifact
-    ;({ files, moduleConfig } = await extract(download.artifact.tarballBytes))
+    ;({ files, moduleConfig } = await extract(download.artifact.tarballBytes, {
+      moduleSlug: install.moduleSlug,
+      version: install.desiredReleaseVersion,
+    }))
   } catch {
     return {
       retry: await failInstall(deps, install, 'build_failed', 'artifact_extraction_failed'),
@@ -1038,6 +1078,7 @@ async function stepArtifactUploaded(
   const credentials = await loadIssuedCredentials(deps.installs, install.id, deps.encryptionKey)
 
   const engineManagedValues: Record<string, string> = {
+    [ENV_API_URL]: deps.publicBaseUrl,
     [ENV_ASSISTANT_TOKEN]: credentials.assistantToken,
     [ENV_WEBHOOK_SECRET]: credentials.webhookSecret,
   }
@@ -1178,12 +1219,12 @@ async function stepDeploymentCreated(
   }
 }
 
-async function loadDeploymentUrl(installs: ModuleInstallStore, installId: string): Promise<string> {
+async function loadWebhookUrl(installs: ModuleInstallStore, installId: string): Promise<string> {
   const events = await installs.listEvents(installId)
-  const event = [...events].reverse().find((e) => e.toState === 'deployment_created')
-  const url = (event?.detail as { deploymentUrl?: string } | undefined)?.deploymentUrl
+  const event = [...events].reverse().find((e) => e.toState === 'bootstrap_pending')
+  const url = (event?.detail as { webhookUrl?: string } | undefined)?.webhookUrl
   if (url === undefined) {
-    throw new Error(`installer: install ${installId} has no recorded deployment url`)
+    throw new Error(`installer: install ${installId} has no recorded webhook url`)
   }
   return url
 }
@@ -1219,8 +1260,8 @@ async function stepPollBuild(
   teamId: string,
   job: ModuleInstallJob,
 ): Promise<TransitionOutcome | { retry: QueueHandlerResult }> {
-  const remoteDeploymentId = install.remoteDeploymentId
-  if (remoteDeploymentId === null) {
+  const { remoteDeploymentId, remoteProjectId } = install
+  if (remoteDeploymentId === null || remoteProjectId === null) {
     return {
       retry: await failInstall(deps, install, 'build_failed', 'invariant_violation'),
     }
@@ -1233,22 +1274,37 @@ async function stepPollBuild(
   const renewal = await renewLeaseOrAbort(deps, install)
   if ('stop' in renewal) return { retry: renewal.stop }
 
-  const state = await provider.getDeploymentState({
-    teamId,
-    deploymentId: remoteDeploymentId,
-  })
-
-  if (state.state === 'ready') {
+  // The project's address, not the deployment's: Vercel puts individual
+  // deployment URLs behind a login by default, so webhooks can't reach them.
+  // No address yet is just "not ready yet", and falls through to a re-poll. So
+  // does a failed request, which must count against the poll ceiling: thrown,
+  // it would use up the queue's attempts and strand the install here.
+  let state: DeploymentState = 'building'
+  let projectUrl: string | null = null
+  try {
+    state = (await provider.getDeploymentState({ teamId, deploymentId: remoteDeploymentId })).state
+    if (state === 'ready') {
+      projectUrl = await provider.getProjectUrl({ teamId, projectId: remoteProjectId })
+    }
+  } catch {
+    // Polled again below.
+  }
+  if (projectUrl !== null) {
     return tryTransition(
       deps.installs,
       install.id,
       'build_pending',
       'bootstrap_pending',
       install.leaseToken,
-      { detail: { deploymentState: state.state } },
+      {
+        detail: {
+          deploymentState: state,
+          webhookUrl: `${projectUrl}${MODULE_WEBHOOK_PATH}`,
+        },
+      },
     )
   }
-  if (state.state === 'error' || state.state === 'canceled') {
+  if (state === 'error' || state === 'canceled') {
     return {
       retry: await failInstall(deps, install, 'build_failed', 'build_failed_remote'),
     }
@@ -1270,15 +1326,17 @@ async function stepPollBuild(
 // --- step: bootstrap_pending -> endpoint_verified ------------------------
 
 /**
- * Send the possession challenge (`./challenge.ts`) to the deployment's URL.
+ * Send the possession challenge (`./challenge.ts`) to the module's webhook URL.
  * On success, create the REAL `webhook_endpoints` row, DISABLED — the
  * module doc's cutover point — using the SAME secret the module was
  * already given as an env var, so its signing key matches on the very
  * first real delivery. refuses PERMANENTLY if that create coalesced
  * onto an existing row holding a DIFFERENT secret (a genuine url
- * collision across owners, never a same-install retry). On failure,
- * permanently fail the install (a challenge failure is never transient:
- * the URL either answers correctly or it doesn't) WITHOUT touching any
+ * collision across owners, never a same-install retry). A wrong
+ * answer permanently fails the install at once. No answer at all (a network
+ * or HTTP error) is tried {@link INSTALL_MAX_ATTEMPTS} times first, because
+ * a brand-new domain can take a moment to serve. Each try is a fresh job, so
+ * earlier steps' failures don't use up its attempts. Either way it fails WITHOUT touching any
  * previously-active endpoint (module doc's "Candidate-then-cutover,
  * concretely").
  *
@@ -1304,16 +1362,23 @@ async function stepPollBuild(
 async function stepBootstrapPending(
   deps: ModuleInstallerDeps,
   install: ModuleInstallRecord,
+  job: ModuleInstallJob,
 ): Promise<TransitionOutcome | { retry: QueueHandlerResult }> {
-  const deploymentUrl = await loadDeploymentUrl(deps.installs, install.id)
+  const webhookUrl = await loadWebhookUrl(deps.installs, install.id)
   const credentials = await loadIssuedCredentials(deps.installs, install.id, deps.encryptionKey)
 
   const result = await verifyEndpointPossession(
-    { challengeUrl: deploymentUrl, secret: credentials.webhookSecret },
+    { challengeUrl: webhookUrl, secret: credentials.webhookSecret },
     deps.challenge,
   )
 
   if (!result.ok) {
+    const unreachable = result.reason === 'network-error' || result.reason === 'http-error'
+    const challengeAttempts = (job.challengeAttempts ?? 0) + 1
+    if (unreachable && challengeAttempts < INSTALL_MAX_ATTEMPTS) {
+      await deps.enqueueInstallJob({ ...job, challengeAttempts }, backoffSeconds(challengeAttempts))
+      return { retry: { kind: 'ack' } }
+    }
     return {
       retry: await failInstall(deps, install, 'verification_failed', 'endpoint_challenge_failed'),
     }
@@ -1327,7 +1392,7 @@ async function stepBootstrapPending(
   // the SAME row rather than duplicating it — see that store's module
   // doc's "create is idempotent on url" section.
   const endpoint = await deps.webhookEndpoints.create({
-    url: deploymentUrl,
+    url: webhookUrl,
     secret: credentials.webhookSecret,
     events: [],
     module: install.moduleSlug,
@@ -1567,7 +1632,7 @@ export function createModuleInstallHandler(
           }
 
           case 'bootstrap_pending': {
-            const outcome = await stepBootstrapPending(deps, install)
+            const outcome = await stepBootstrapPending(deps, install, job)
             if ('retry' in outcome) return outcome.retry
             if ('stop' in outcome) return outcome.stop
             install = outcome.install

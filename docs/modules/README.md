@@ -88,3 +88,6 @@ Each of these waits for a real module that needs it.
 - **[assistants-and-drafts.md](./assistants-and-drafts.md)** — creating an
   Assistant and handling its token, the fixed capability set, posting a
   draft, and the human Agent approval flow.
+- **[packaging.md](./packaging.md)** — what a release archive must contain, the
+  settings Helpthread fills in, and the challenge a module answers before it is
+  activated.
