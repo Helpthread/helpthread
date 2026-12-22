@@ -85,6 +85,11 @@ describe('seedDevData', () => {
     expect(pendingThread).toBeDefined()
     expect(Date.now() - (pendingThread?.createdAt.getTime() ?? 0)).toBeGreaterThan(5 * 60_000)
 
+    // Two Assistant drafts wait for review, and neither was sent.
+    const drafts = await store.listAwaitingDrafts({ limit: 50 })
+    expect(drafts).toHaveLength(2)
+    expect(drafts.filter((d) => d.bodyHtml !== null)).toHaveLength(1)
+
     // The HTML demo exists to exercise the inbox UI's sanitized-HTML path, so
     // its inbound thread must actually carry a bodyHtml, stored verbatim
     // (spec §5: the store returns untrusted HTML as-is; the renderer sanitizes)

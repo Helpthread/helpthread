@@ -17,12 +17,13 @@
  * its call site below.
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { Db } from '../db/client.js'
 import type { Keyring } from '../mail/reply-token.js'
 import { mintReplyMessageId } from '../mail/reply-token.js'
 import { sendReply } from '../mail/send.js'
 import type { EmailSender } from '../providers/index.js'
+import { createAssistantStore } from '../store/assistants.js'
 import type { ConversationStore } from '../store/conversations.js'
 
 export interface SeedDevDataDeps {
@@ -77,7 +78,7 @@ export async function seedDevData(deps: SeedDevDataDeps): Promise<SeedDevDataRes
   )
 
   // --- 1. Inbound-only: a customer message with no reply yet. ---------------
-  await store.createConversation({
+  const loginDemo = await store.createConversation({
     subject: "Can't log into my account",
     customerEmail: 'mia.chen@example.test',
     firstMessage: {
@@ -296,7 +297,7 @@ export async function seedDevData(deps: SeedDevDataDeps): Promise<SeedDevDataRes
   // a link, a remote `<img>` (a tracking pixel), and a `<script>`. The store
   // returns it untouched (safe as JSON); sanitization is the renderer's job.
   // `bodyText` is the plain-text alternative the same mail would carry.
-  await store.createConversation({
+  const invoiceDemo = await store.createConversation({
     subject: 'Unexpected charge on my March invoice',
     customerEmail: 'noah.feldman@example.test',
     firstMessage: {
@@ -321,6 +322,37 @@ export async function seedDevData(deps: SeedDevDataDeps): Promise<SeedDevDataRes
     },
   })
   conversationCount++
+
+  // --- 8. Assistant drafts awaiting review: one plain text, one HTML. --------
+  // The token is random and thrown away: nothing can sign in as this Assistant.
+  const assistant = await createAssistantStore(db).create({
+    name: 'Demo Assistant',
+    module: 'dev-seed',
+    tokenHash: createHash('sha256').update(randomUUID()).digest('hex'),
+  })
+  for (const draft of [
+    {
+      conversationId: loginDemo.conversationId,
+      bodyText:
+        "Hi Mia,\n\nSorry you're locked out. I've sent a fresh reset link to this address. It works for one hour.\n\nIf it doesn't arrive, reply here and we'll sort it out.",
+    },
+    {
+      conversationId: invoiceDemo.conversationId,
+      bodyText:
+        'Hi Noah,\n\nPriority Support was added on March 3. I can remove it and refund you.',
+      bodyHtml:
+        '<p>Hi Noah,</p><p><strong>Priority Support</strong> was added on March 3. I can remove it and refund you.</p>',
+    },
+  ]) {
+    const { conversationId, ...body } = draft
+    const appended = await store.appendDraft(conversationId, {
+      ...body,
+      assistantId: assistant.id,
+      fromAddress: supportAddress,
+      idempotencyKey: `seed-${conversationId}`,
+    })
+    if (!appended.ok) throw new Error('seed: expected the Assistant draft demo to persist')
+  }
 
   return { conversationCount }
 }

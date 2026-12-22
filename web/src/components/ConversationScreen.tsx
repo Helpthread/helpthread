@@ -36,9 +36,11 @@ import {
   setStatusAction,
 } from '../lib/actions'
 import type { Agent, ConversationDetail, ConversationStatus, ThreadView } from '../lib/api-types'
+import { hasRichFormatting, normalizedInnerText } from '../lib/contenteditable'
 import { clearDraft, getDraft, writeDraft } from '../lib/drafts'
 import { humanFileSize, messageTime, nameFromEmail, relativeTime, shortDate } from '../lib/format'
 import { useStarred } from '../lib/starred'
+import { DraftReview } from './DraftReview'
 import { Avatar } from './ds/core/Avatar'
 import { Button } from './ds/core/Button'
 import { DropdownMenu } from './ds/core/DropdownMenu'
@@ -57,18 +59,6 @@ const MAX_REPLY_LENGTH = 5000
 const MAX_TAG_LENGTH = 40
 const DELETE_DISARM_MS = 3500
 const DRAFT_SAVE_DEBOUNCE_MS = 300
-
-/** Reply-mode formatting is honestly reported only when the Agent actually
- *  used the toolbar — checked by tag presence, not by diffing markup. */
-function hasRichFormatting(el: HTMLElement): boolean {
-  return el.querySelector('b, i, ul, a') !== null
-}
-
-/** contenteditable's `innerText` reports a trailing newline for the last
- *  (empty) line — trim only trailing whitespace, keep interior formatting. */
-function normalizedInnerText(el: HTMLElement): string {
-  return el.innerText.replace(/\s+$/, '')
-}
 
 function pillTabStyle(active: boolean): CSSProperties {
   return {
@@ -692,6 +682,9 @@ export function ConversationScreen({
 
   const [openMessageMenuId, setOpenMessageMenuId] = useState<string | null>(null)
   const [originalMessage, setOriginalMessage] = useState<ThreadView | null>(null)
+  // The Assistant draft being edited in place, if any.
+  const [editingDraftId, setEditingDraftId] = useState<string | null>(null)
+  const [shownDiscardedIds, setShownDiscardedIds] = useState<string[]>([])
 
   useEffect(() => {
     return () => {
@@ -713,6 +706,7 @@ export function ConversationScreen({
     setNoteDraft('')
     setComposerError(null)
     setSendFailed(false)
+    setEditingDraftId(null)
     setAssigneeAgentId(conversation.assigneeAgentId)
     idempotencyKey.current = crypto.randomUUID()
     setComposerGeneration((generation) => generation + 1)
@@ -930,6 +924,8 @@ export function ConversationScreen({
         closeComposer()
         return
       }
+      // Leaving would silently drop the edits; "Cancel edits" is the way out.
+      if (editingDraftId !== null) return
       router.push('/inbox/open')
       return
     }
@@ -941,6 +937,7 @@ export function ConversationScreen({
     if (typing) return
 
     if (event.key === 'j' || event.key === 'k') {
+      if (editingDraftId !== null) return
       const targetId = event.key === 'j' ? position?.nextId : position?.prevId
       if (targetId != null) {
         event.preventDefault()
@@ -1608,12 +1605,60 @@ export function ConversationScreen({
         <div style={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>
           {threadsNewestFirst.map(({ thread, sameSpeakerAsPrev }) => {
             const kind = thread.direction
+            const isDraft = thread.draftStatus === 'awaiting_review'
+            if (thread.draftStatus === 'discarded' && !shownDiscardedIds.includes(thread.id)) {
+              return (
+                <div
+                  key={thread.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '8px 18px',
+                    borderTop: '1px solid var(--ht-divider)',
+                    borderBottom: '1px solid var(--ht-divider)',
+                    fontSize: 12.5,
+                    color: 'var(--ht-ink-muted)',
+                  }}
+                >
+                  Assistant draft discarded. It was never sent.
+                  <Button
+                    variant="ghost"
+                    onClick={() => setShownDiscardedIds((ids) => [...ids, thread.id])}
+                    style={{ padding: '2px 6px', fontSize: 12.5 }}
+                  >
+                    Show
+                  </Button>
+                  <span style={{ flex: 1 }} />
+                  <span style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>
+                    {messageTime(thread.createdAt)}
+                  </span>
+                </div>
+              )
+            }
             return (
-              <div key={thread.id} style={{ position: 'relative' }}>
+              <div
+                key={thread.id}
+                style={{
+                  position: 'relative',
+                  // Same edge-bar idea as an internal note: this band is not sent mail.
+                  borderLeft: isDraft ? '3px solid var(--ht-accent)' : undefined,
+                }}
+              >
                 <MessageBand
                   kind={kind}
                   fromLabel={
-                    kind === 'inbound' ? customerName : kind === 'note' ? 'Internal note' : 'You'
+                    kind === 'inbound'
+                      ? customerName
+                      : kind === 'note'
+                        ? 'Internal note'
+                        : thread.draftStatus === 'discarded'
+                          ? 'Discarded Assistant draft'
+                          : isDraft
+                            ? 'Assistant draft'
+                            : thread.authorKind === 'assistant'
+                              ? 'Assistant'
+                              : 'You'
                   }
                   fromAddr={thread.from}
                   time={messageTime(thread.createdAt)}
@@ -1627,7 +1672,20 @@ export function ConversationScreen({
                   sameSpeakerAsPrev={sameSpeakerAsPrev}
                   email={kind === 'inbound' ? conversation.customerEmail : thread.from}
                 >
-                  {thread.bodyHtml !== null ? (
+                  {isDraft ? (
+                    <DraftReview
+                      conversationId={conversation.id}
+                      draft={thread}
+                      customerName={customerName}
+                      status={status}
+                      editing={editingDraftId === thread.id}
+                      onEditingChange={(editing) => setEditingDraftId(editing ? thread.id : null)}
+                      onResolved={(nextStatus) => {
+                        if (nextStatus !== undefined) setLocalStatus(nextStatus)
+                        router.refresh()
+                      }}
+                    />
+                  ) : thread.bodyHtml !== null ? (
                     <>
                       <SanitizedHtml html={thread.bodyHtml} />
                       <div style={{ marginTop: 6, fontSize: 11, color: 'var(--ht-ink-dim)' }}>
