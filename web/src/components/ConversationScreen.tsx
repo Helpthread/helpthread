@@ -703,6 +703,12 @@ export function ConversationScreen({
   // `previous` (captured per-call for rollback) is always a value the server
   // actually confirmed, never another in-flight call's unconfirmed optimism.
   const statusChangeInFlight = useRef(false)
+  // The server can change the status itself (approving a draft reopens a closed
+  // conversation), so follow what a refresh reports, unless a status the Agent
+  // just picked is still being saved.
+  useEffect(() => {
+    if (!statusChangeInFlight.current) setLocalStatus(conversation.status)
+  }, [conversation.status])
 
   const [openMessageMenuId, setOpenMessageMenuId] = useState<string | null>(null)
   const [originalMessage, setOriginalMessage] = useState<ThreadView | null>(null)
@@ -1715,14 +1721,7 @@ export function ConversationScreen({
                       editing={editingDraftId === thread.id}
                       editingAnother={editingDraftId !== null && editingDraftId !== thread.id}
                       onEditingChange={(editing) => setEditingDraftId(editing ? thread.id : null)}
-                      onResolved={(nextStatus) => {
-                        // A reopen must not undo a status picked while approval was in flight.
-                        if (nextStatus !== undefined)
-                          setLocalStatus((current) =>
-                            nextStatus === 'active' && current !== 'closed' ? current : nextStatus,
-                          )
-                        router.refresh()
-                      }}
+                      onResolved={() => router.refresh()}
                     />
                   ) : thread.bodyHtml !== null ? (
                     <>

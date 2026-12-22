@@ -17,7 +17,7 @@ import { hasRichFormatting, normalizedInnerText } from '../lib/contenteditable'
 import { buildDraftEdit } from '../lib/draft-edit'
 import { Button } from './ds/core/Button'
 import { StatusPill } from './ds/core/StatusPill'
-import { SanitizedHtml, sanitizeHtml } from './SanitizedHtml'
+import { hidesContent, SanitizedHtml, sanitizeHtml } from './SanitizedHtml'
 import { useToast } from './Toaster'
 
 const MAX_BODY_LENGTH = 5000
@@ -41,12 +41,12 @@ export function DraftReview({
   /** Another draft in this conversation has edits in progress, which switching would lose. */
   editingAnother: boolean
   onEditingChange: (editing: boolean) => void
-  /** The draft left review, or may have: re-read the conversation. `nextStatus` is set when its status is known to have changed. */
-  onResolved: (nextStatus?: ConversationStatus) => void
+  /** The draft left review, or may have: re-read the conversation. */
+  onResolved: () => void
 }) {
   const showToast = useToast()
   const editorRef = useRef<HTMLDivElement | null>(null)
-  const original = useRef({ text: '', html: '' })
+  const original = useRef({ text: '', html: '', incomplete: false })
   const [length, setLength] = useState(0)
   const [busy, setBusy] = useState<'approve' | 'discard' | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -67,7 +67,11 @@ export function DraftReview({
     if (!editing || el === null) return
     if (draft.bodyHtml !== null) el.innerHTML = sanitizeHtml(draft.bodyHtml)
     else el.textContent = draft.bodyText ?? ''
-    original.current = { text: normalizedInnerText(el), html: el.innerHTML }
+    original.current = {
+      text: normalizedInnerText(el),
+      html: el.innerHTML,
+      incomplete: draft.bodyHtml !== null && hidesContent(draft.bodyHtml),
+    }
     setLength(original.current.text.length)
     el.focus()
   }, [editing])
@@ -91,31 +95,30 @@ export function DraftReview({
     setError(null)
     const result = await approveDraftAction(conversationId, draft.id, edit).catch(() => null)
     setBusy(null)
-    // The engine reopens a closed conversation when it records the approval,
-    // which happens before it attempts delivery.
-    const reopened = status === 'closed' ? 'active' : undefined
     if (result?.ok) {
       showToast({ title: 'Draft approved and sent' })
       onEditingChange(false)
-      onResolved(reopened)
+      onResolved()
     } else if (result?.code === 'send_failed') {
+      // Either delivery failed after the approval, or the inbox can't send and
+      // the draft is still in review. The refresh shows which, and edits are
+      // kept if it is still in review.
       showToast({
-        title: "Draft approved, but it couldn't be delivered",
-        detail: 'Check the message below for its delivery status.',
+        title: "The draft couldn't be sent",
+        detail: 'The conversation shows where it stands now.',
       })
-      onEditingChange(false)
-      onResolved(reopened)
+      onResolved()
     } else if (result?.code === 'retry_in_progress') {
       showToast({ title: 'This reply is already being sent' })
       onEditingChange(false)
-      onResolved(reopened)
+      onResolved()
     } else if (result?.code === 'not_found') {
       showToast({ title: 'This draft was already handled' })
       onEditingChange(false)
       onResolved()
     } else if (result?.code === 'conflict') {
       setError('This conversation is marked as spam, so the draft was not sent.')
-      onResolved('spam')
+      onResolved()
     } else if (result === null || result.code === 'network' || result.code === 'server_error') {
       // The request may have reached the engine. Trying again is safe: a draft
       // can only be approved once.
@@ -208,6 +211,12 @@ export function DraftReview({
           <div style={{ marginTop: 6, fontSize: 11, color: 'var(--ht-ink-dim)' }}>
             HTML email · sanitized · external images blocked
           </div>
+          {hidesContent(draft.bodyHtml) && (
+            <div style={{ marginTop: 6, fontSize: 12.5, color: 'var(--ht-ink-muted)' }}>
+              Some images or styling in this draft aren't shown here. The customer will receive
+              them. To send only what you see, choose Edit and approve from there.
+            </div>
+          )}
         </>
       ) : (
         <div style={{ whiteSpace: 'pre-wrap' }}>{draft.bodyText ?? ''}</div>

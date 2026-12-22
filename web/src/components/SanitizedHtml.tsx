@@ -38,6 +38,12 @@ export function sanitizeHtml(html: string): string {
   })
 }
 
+/** Whether {@link sanitizeHtml} drops anything from `html`, so what is shown is less than what is stored. */
+export function hidesContent(html: string): boolean {
+  sanitizeHtml(html)
+  return DOMPurify.removed.length > 0
+}
+
 export function SanitizedHtml({ html }: { html: string }) {
   const clean = useMemo(() => sanitizeHtml(html), [html])
 

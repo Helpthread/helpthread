@@ -40,4 +40,14 @@ describe('buildDraftEdit', () => {
       ),
     ).toEqual({ bodyText: 'Hello', bodyHtml: '<b>Hello</b>' })
   })
+
+  it('sends what the editor showed when the draft has content it could not show', () => {
+    expect(
+      buildDraftEdit(
+        { bodyHtml: '<p>Hello</p><img src="https://x.test/a.png">' },
+        { text: 'Hello', html: '<p>Hello</p>', incomplete: true },
+        { text: 'Hello', html: '<p>Hello</p>', hasFormatting: false },
+      ),
+    ).toEqual({ bodyText: 'Hello', bodyHtml: '<p>Hello</p>' })
+  })
 })
