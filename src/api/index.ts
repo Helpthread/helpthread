@@ -182,8 +182,8 @@ export interface InboxApiDeps {
   apiToken: string
   /**
    * The outbound mail transport used by every OTHER sender in this file
-   * (Agent invite emails, WebAuthn notify emails, draft creation/approval) —
-   * NOT the reply endpoint (`POST .../replies`), which resolves its own
+   * (Agent invite emails, WebAuthn notify emails) — NOT the reply endpoint
+   * (`POST .../replies`) or draft approval, which resolve their own
    * per-mailbox sender via `senderResolver` below (HT-101 Stage 2b-ii). Kept
    * as the deployment's single default sender for every OTHER outbound path,
    * none of which is mailbox-scoped the way a customer reply is.
@@ -192,8 +192,8 @@ export interface InboxApiDeps {
   /**
    * Resolves the sender + `from` address a reply should use, from the
    * conversation's OWN mailbox (HT-101 Stage 2b-ii; `src/mail/
-   * sender-resolver.ts`) — what `POST .../replies` (`handleReply`) uses
-   * instead of the single fixed `sender`/`supportAddress` pair every other
+   * sender-resolver.ts`) — what `POST .../replies` (`handleReply`) and draft
+   * approval (`handleApproveDraft`) use instead of the single fixed `sender`/`supportAddress` pair every other
    * handler above still uses.
    */
   senderResolver: SenderResolver
@@ -985,7 +985,7 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
         case 'conversation-draft-create': {
           const draftsDeps: DraftsHandlerDeps = {
             store: deps.store,
-            sender: deps.sender,
+            senderResolver: deps.senderResolver,
             keyring: deps.keyring,
             mailDomain: deps.mailDomain,
             supportAddress: deps.supportAddress,
@@ -1012,7 +1012,7 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
             request,
             {
               store: deps.store,
-              sender: deps.sender,
+              senderResolver: deps.senderResolver,
               keyring: deps.keyring,
               mailDomain: deps.mailDomain,
               supportAddress: deps.supportAddress,

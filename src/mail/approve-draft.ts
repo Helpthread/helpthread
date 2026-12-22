@@ -69,7 +69,7 @@ import {
   type SelfEchoGuardDeps,
 } from './send.js'
 
-/** Dependencies {@link approveDraft} needs — the same shape `SendReplyDeps` uses, minus `mailDomain`'s sibling fields this function doesn't need (no `from` derivation — the draft's own `from_address`, set at draft-creation time to the deployment's support address, is already correct and untouched by approval). */
+/** Dependencies {@link approveDraft} needs — the same shape `SendReplyDeps` uses, minus `mailDomain`'s sibling fields this function doesn't need. `sender` must be the transport for the conversation's OWN mailbox, matching {@link ApproveDraftInput.from}. */
 export interface ApproveDraftDeps {
   store: ConversationStore
   sender: EmailSender
@@ -94,6 +94,14 @@ export interface ApproveDraftInput {
   conversation: StoredConversation & { threads: StoredThread[] }
   draftThreadId: string
   resolvedByAgentId: string
+  /**
+   * The address the approved mail goes out as — the conversation's own
+   * mailbox, resolved by the caller exactly as `handleReply` does. Replaces
+   * the draft row's `from_address`, which was only a placeholder (the
+   * deployment's default address) while the draft awaited review. Persisted,
+   * so a delivery retry sees the same address the first attempt used.
+   */
+  from: string
   /**
    * The approving Agent's optional body override ("approve with edits",
    * spec §6) — RAW, exactly as the API layer parsed it from the request.
@@ -202,6 +210,7 @@ export async function approveDraft(
     action: 'approve',
     threadId: input.draftThreadId,
     resolvedByAgentId: input.resolvedByAgentId,
+    fromAddress: input.from,
     messageId,
     sendEnvelope,
     inReplyTo: inReplyTo ?? null,

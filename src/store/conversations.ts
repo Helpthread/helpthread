@@ -471,6 +471,8 @@ export type ResolveDraftInput =
       action: 'approve'
       threadId: string
       resolvedByAgentId: string
+      /** The address the mail goes out as, from the conversation's own mailbox. Omitted: the draft's stored `from_address` is kept. */
+      fromAddress?: string
       messageId: string
       sendEnvelope: SendEnvelope
       /**
@@ -2108,18 +2110,6 @@ export function createConversationStore(db: Db): ConversationStore {
         if (parent.status === 'spam') {
           return 'conversation-spam'
         }
-        // 'closed' reopens to active in this SAME locked read-then-write
-        // (spec §6's reply-reopen invariant) — 'pending' deliberately stays
-        // pending either way
-        // (never auto-set — see the module doc), and every other status
-        // (active) proceeds unchanged.
-        if (parent.status === 'closed') {
-          await tx.query(
-            "UPDATE conversations SET status = 'active', updated_at = now() WHERE id = $1",
-            [parent.conversation_id],
-          )
-        }
-
         // Writes the caller-derived envelope snapshot + message id, flips
         // draft_status → 'approved' and delivery_status → 'pending' in the
         // SAME statement (so the row is NEVER observably in a state where
@@ -2139,7 +2129,8 @@ export function createConversationStore(db: Db): ConversationStore {
                draft_resolved_at = now(),
                draft_edited = $5,
                body_text = COALESCE($6, body_text),
-               body_html = COALESCE($7, body_html)
+               body_html = COALESCE($7, body_html),
+               from_address = COALESCE($9, from_address)
            WHERE id = $1 AND direction = 'outbound' AND draft_status = 'awaiting_review'
            RETURNING ${THREAD_COLUMNS}`,
           [
@@ -2151,10 +2142,23 @@ export function createConversationStore(db: Db): ConversationStore {
             input.edit?.bodyText ?? null,
             input.edit?.bodyHtml ?? null,
             input.inReplyTo,
+            input.fromAddress ?? null,
           ],
         )
         const row = rows[0]
         if (row === undefined) return null
+        // 'closed' reopens to active in this SAME locked read-then-write
+        // (spec §6's reply-reopen invariant) — 'pending' deliberately stays
+        // pending either way
+        // (never auto-set — see the module doc), and every other status
+        // (active) proceeds unchanged. Only once the UPDATE above has won the
+        // draft: losing it to a concurrent discard must not reopen anything.
+        if (parent.status === 'closed') {
+          await tx.query(
+            "UPDATE conversations SET status = 'active', updated_at = now() WHERE id = $1",
+            [parent.conversation_id],
+          )
+        }
         await appendOutboxEventInTx(tx, {
           type: 'draft.resolved',
           conversationId: row.conversation_id,
