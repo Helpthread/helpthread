@@ -857,7 +857,7 @@ export async function handlePutAssignee(
  * this catches). Returns the parsed value (still unvalidated against any
  * particular shape — that's each handler's own body-shape parser's job).
  */
-async function parseJsonBody(
+export async function parseJsonBody(
   request: Request,
 ): Promise<{ ok: true; value: unknown } | { ok: false }> {
   try {
@@ -989,7 +989,7 @@ function parseAssigneeBody(raw: unknown): string | null | undefined {
   return typeof assigneeAgentId === 'string' ? assigneeAgentId : undefined
 }
 
-function toConversationSummaryJson(row: {
+export function toConversationSummaryJson(row: {
   id: string
   number: number
   subject: string

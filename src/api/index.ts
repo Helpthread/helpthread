@@ -103,6 +103,7 @@ import {
   handleImapConnect,
   type ImapConnectDeps,
 } from './imap-connect.js'
+import { handleListMergeCandidates, handleMergeConversation } from './merge.js'
 import type { ApiError } from './responses.js'
 import { apiError } from './responses.js'
 import {
@@ -644,6 +645,18 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
             request,
             { store: deps.store, agentStore: deps.agents.store },
           )
+
+        case 'conversation-merge': {
+          const actingAgent = await resolveActingAgent(request, deps.agents.store)
+          const mergeDeps = {
+            store: deps.store,
+            agentStore: deps.agents.store,
+            supportAddress: deps.supportAddress,
+          }
+          return request.method === 'GET'
+            ? await handleListMergeCandidates(route.id, actingAgent, mergeDeps)
+            : await handleMergeConversation(route.id, actingAgent, request, mergeDeps)
+        }
 
         case 'conversation-reply':
           // Never reachable by an assistant caller (the capability gate

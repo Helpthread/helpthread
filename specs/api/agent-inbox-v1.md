@@ -472,6 +472,26 @@ cross-mailbox `{replyId}`.
 Writes are admin-only in v1; a future increment may relax authoring to any Agent. `GET` is
 open to every Agent so the picker works regardless of who authored the library.
 
+### 4k. `/api/v1/conversations/{id}/merge`: join two conversations
+
+Both need the acting-Agent header (`401` without it). A conversation in a mailbox the Agent has
+no access to answers `404`, the same as one that doesn't exist.
+
+- **`GET`**: `200 { conversations: ConversationSummary[] }`, the conversations that can be merged
+  into this one: the same customer's others, newest activity first, at most 50. Never spam.
+- **`POST`**, body `{ conversationId }`: moves every message of that conversation into `{id}`.
+  `200` with the updated summary.
+
+A merge can't be undone. The conversation in the URL keeps its number, subject and mailbox. It
+gains the other's tags, and its assignee if it had none. If it was closed and the other wasn't, it
+becomes active. An internal note records the merge.
+
+The emptied conversation is retired: it answers `404` everywhere, as after §4d. Mail that answers
+one of its old messages lands in the merged conversation (threading.md §5).
+
+Only conversations with the same customer can be merged (`400` otherwise), because a customer can
+read everything sent in their own conversation. Spam can't be merged (`404`).
+
 ## 5. Security notes
 
 - **`bodyHtml` is untrusted and unsanitized.** The parser stores inbound HTML verbatim,

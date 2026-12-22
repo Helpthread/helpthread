@@ -49,6 +49,7 @@ import { TagChip } from './ds/core/TagChip'
 import { TextInput } from './ds/core/TextInput'
 import { MessageBand } from './ds/inbox/MessageBand'
 import { ToolbarBand } from './ds/inbox/ToolbarBand'
+import { MergeDialog } from './MergeDialog'
 import { SanitizedHtml } from './SanitizedHtml'
 import { useShortcutsOverlay } from './ShortcutsProvider'
 import { useToast } from './Toaster'
@@ -679,6 +680,7 @@ export function ConversationScreen({
   const [assigneeMenuOpen, setAssigneeMenuOpen] = useState(false)
   const [statusMenuOpen, setStatusMenuOpen] = useState(false)
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
+  const [mergeOpen, setMergeOpen] = useState(false)
   const [following, setFollowing] = useState(false)
   const [previousConversationsOpen, setPreviousConversationsOpen] = useState(true)
 
@@ -1223,10 +1225,7 @@ export function ConversationScreen({
               <MenuItem
                 onClick={() => {
                   setMoreMenuOpen(false)
-                  showToast({
-                    title: "Merge isn't wired yet",
-                    detail: 'Designed for v1 — arriving in a later increment.',
-                  })
+                  setMergeOpen(true)
                 }}
               >
                 Merge
@@ -1841,6 +1840,17 @@ export function ConversationScreen({
 
       {originalMessage !== null && (
         <OriginalMessageModal thread={originalMessage} onClose={() => setOriginalMessage(null)} />
+      )}
+      {mergeOpen && (
+        <MergeDialog
+          conversation={conversation}
+          onClose={() => setMergeOpen(false)}
+          onMerged={(source) => {
+            setMergeOpen(false)
+            showToast({ title: `Merged #${source.number} into this conversation` })
+            router.refresh()
+          }}
+        />
       )}
     </div>
   )

@@ -1,0 +1,306 @@
+/**
+ * End-to-end tests for merging conversations (specs/api/agent-inbox-v1.md
+ * §4k), through the real `createInboxApi` and mail ingestion pipelines.
+ */
+
+import { randomBytes } from 'node:crypto'
+import { afterEach, describe, expect, it } from 'vitest'
+import { createPasswordAuthProvider } from '../auth/password-provider.js'
+import { createPgliteDb, type Db } from '../db/client.js'
+import { migrate } from '../db/migrate.js'
+import { ingestInboundMessage } from '../mail/ingest.js'
+import type { Keyring } from '../mail/reply-token.js'
+import type { BlobStore, EmailSender, OutboundEmail } from '../providers/index.js'
+import { type AgentStore, createAgentStore } from '../store/agents.js'
+import { createAssistantStore } from '../store/assistants.js'
+import { type ConversationStore, createConversationStore } from '../store/conversations.js'
+import { createInboundDeliveryStore } from '../store/inbound-deliveries.js'
+import { createMailboxStore, type MailboxStore } from '../store/mailboxes.js'
+import { createSavedReplyStore } from '../store/saved-replies.js'
+import { ENCRYPTION_KEY_BYTES } from '../store/token-crypto.js'
+import { createWebhookEndpointStore } from '../store/webhook-endpoints.js'
+import { createInboxApi } from './index.js'
+
+const WEBHOOKS_ENC_KEY = randomBytes(ENCRYPTION_KEY_BYTES)
+const TOKEN = 'test-token-for-the-merge-suite'
+const MAIL_DOMAIN = 'mail.example.test'
+const SUPPORT_ADDRESS = 'support@example.test'
+const KEYRING: Keyring = { current: { keyId: 'k1', secret: 'a'.repeat(32) } }
+const AGENT_HEADER = 'X-Helpthread-Agent-Id'
+const CUSTOMER = 'jordan@customer.test'
+
+describe('/api/v1/conversations/{id}/merge', () => {
+  let db: Db | undefined
+  let sent: OutboundEmail[] = []
+  const sender: EmailSender = {
+    maxSendMs: 30_000,
+    async send(email) {
+      sent.push(email)
+      return {}
+    },
+  }
+
+  afterEach(async () => {
+    await db?.close()
+    db = undefined
+    sent = []
+  })
+
+  async function freshApi(): Promise<{
+    db: Db
+    agentStore: AgentStore
+    mailboxStore: MailboxStore
+    store: ConversationStore
+    api: (request: Request) => Promise<Response>
+  }> {
+    db = await createPgliteDb()
+    await migrate(db)
+    const agentStore = createAgentStore(db)
+    const mailboxStore = createMailboxStore(db)
+    const store = createConversationStore(db)
+    const api = createInboxApi({
+      store,
+      apiToken: TOKEN,
+      sender,
+      senderResolver: {
+        resolve: async () => ({ sender, from: SUPPORT_ADDRESS }),
+      },
+      keyring: KEYRING,
+      mailDomain: MAIL_DOMAIN,
+      supportAddress: SUPPORT_ADDRESS,
+      agents: {
+        store: agentStore,
+        providers: [createPasswordAuthProvider({ agentStore })],
+        mailboxStore,
+      },
+      webhooks: {
+        store: createWebhookEndpointStore(db, WEBHOOKS_ENC_KEY),
+        queue: { async enqueue() {} },
+      },
+      assistants: { store: createAssistantStore(db) },
+      savedReplies: { store: createSavedReplyStore(db), mailboxStore },
+    })
+    return { db, agentStore, mailboxStore, store, api }
+  }
+
+  /** Build a `Request`, always Bearer-authenticated, optionally with an acting-Agent header and/or a JSON body. */
+  function req(
+    method: string,
+    path: string,
+    opts: { agentId?: string; body?: unknown; token?: string | null; key?: string } = {},
+  ): Request {
+    const headers: Record<string, string> = {}
+    const token = 'token' in opts ? opts.token : TOKEN
+    if (token !== null) headers.Authorization = `Bearer ${token}`
+    if (opts.agentId !== undefined) headers[AGENT_HEADER] = opts.agentId
+    if (opts.key !== undefined) headers['Idempotency-Key'] = opts.key
+    const init: RequestInit = { method, headers }
+    if (opts.body !== undefined) {
+      headers['Content-Type'] = 'application/json'
+      init.body = JSON.stringify(opts.body)
+    }
+    return new Request(`https://x.example.test${path}`, init)
+  }
+
+  /** Two mailboxes, an admin, and an Agent who can only see the first mailbox. */
+  async function setup() {
+    const ctx = await freshApi()
+    const mailbox = await ctx.mailboxStore.upsertConnectedMailbox({
+      address: SUPPORT_ADDRESS,
+      provider: 'gmail',
+    })
+    const otherMailbox = await ctx.mailboxStore.upsertConnectedMailbox({
+      address: 'private@example.test',
+      provider: 'gmail',
+    })
+    const agent = async (email: string, role: 'admin' | 'agent') => {
+      const created = await ctx.agentStore.createAgent({
+        email,
+        name: email,
+        role,
+        status: 'active',
+      })
+      if (!created.ok) throw new Error('could not create the Agent')
+      return created.agent
+    }
+    const admin = await agent('admin@example.test', 'admin')
+    const limited = await agent('limited@example.test', 'agent')
+    await ctx.agentStore.replaceAgentMailboxAccess(limited.id, [mailbox.id])
+
+    const conversation = async (
+      subject: string,
+      overrides: { customerEmail?: string; mailboxId?: string } = {},
+    ) => {
+      const { conversationId } = await ctx.store.createConversation({
+        subject,
+        customerEmail: CUSTOMER,
+        mailboxId: mailbox.id,
+        firstMessage: {
+          direction: 'inbound',
+          messageId: null,
+          fromAddress: overrides.customerEmail ?? CUSTOMER,
+          bodyText: `about ${subject}`,
+        },
+        ...overrides,
+      })
+      return conversationId
+    }
+    const merge = (target: string, source: unknown, agentId = admin.id) =>
+      ctx.api(
+        req('POST', `/api/v1/conversations/${target}/merge`, {
+          agentId,
+          body: { conversationId: source },
+        }),
+      )
+    const candidates = async (id: string, agentId = admin.id) => {
+      const res = await ctx.api(req('GET', `/api/v1/conversations/${id}/merge`, { agentId }))
+      const body = (await res.json()) as { conversations?: { id: string }[] }
+      return body.conversations?.map((c) => c.id) ?? res.status
+    }
+    const reply = async (id: string, text: string, key: string) => {
+      const res = await ctx.api(
+        req('POST', `/api/v1/conversations/${id}/replies`, {
+          agentId: admin.id,
+          key,
+          body: { text },
+        }),
+      )
+      expect(res.status).toBe(201)
+    }
+    /** Mail from the customer answering the last message sent. */
+    const answer = async (text: string) => {
+      const raw = [
+        `From: ${CUSTOMER}`,
+        `To: ${SUPPORT_ADDRESS}`,
+        'Subject: Re: anything',
+        `Message-ID: <${text}@customer.test>`,
+        `In-Reply-To: ${sent.at(-1)?.messageId}`,
+        '',
+        text,
+      ].join('\r\n')
+      const outcome = await ingestInboundMessage(
+        {
+          mailboxId: mailbox.id,
+          providerMessageId: text,
+          content: { kind: 'inline', bytes: new TextEncoder().encode(raw) },
+        } as Parameters<typeof ingestInboundMessage>[0],
+        {
+          db: ctx.db,
+          inboundDeliveryStore: createInboundDeliveryStore(ctx.db),
+          blobStore: {} as BlobStore,
+          keyring: KEYRING,
+        },
+      )
+      if (outcome.kind !== 'stored') throw new Error(outcome.kind)
+      return outcome.conversationId
+    }
+    const texts = async (id: string) =>
+      (await ctx.store.getConversation(id))?.threads.map((t) => t.bodyText)
+    return {
+      ...ctx,
+      admin,
+      limited,
+      otherMailbox,
+      conversation,
+      merge,
+      candidates,
+      reply,
+      answer,
+      texts,
+    }
+  }
+
+  it('moves every message over and retires the other conversation', async () => {
+    const { conversation, merge, reply, texts, api, store } = await setup()
+    const target = await conversation('kettle')
+    const source = await conversation('kettle again')
+    // The same key in both conversations must not clash.
+    await reply(target, 'first', 'same-key')
+    await reply(source, 'second', 'same-key')
+
+    const res = await merge(target, source)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ id: target, subject: 'kettle', threadCount: 5 })
+    expect(await texts(target)).toEqual([
+      'about kettle',
+      'about kettle again',
+      'first',
+      'second',
+      'Merged conversation #2 (kettle again) into this one.',
+    ])
+    expect(await texts(source)).toEqual([])
+    expect((await api(req('GET', `/api/v1/conversations/${source}`))).status).toBe(404)
+    expect((await merge(target, source)).status).toBe(404)
+    expect((await store.listConversations({ limit: 10 })).map((c) => c.id)).toEqual([target])
+  })
+
+  it("puts the customer's answer to a moved message in the merged conversation", async () => {
+    const { conversation, merge, reply, answer, store } = await setup()
+    const [first, second, third] = [
+      await conversation('one'),
+      await conversation('two'),
+      await conversation('three'),
+    ]
+    await reply(first, 'hello', 'k')
+    await merge(second, first)
+    expect(await answer('after-one-merge')).toBe(second)
+    // Merged again: still found, though the first one now points two steps away.
+    await merge(third, second)
+    expect(await answer('after-two-merges')).toBe(third)
+    // Deleting the merged conversation keeps meaning deleted.
+    await store.deleteConversation(third)
+    expect([first, second, third]).not.toContain(await answer('after-delete'))
+  })
+
+  it('keeps tags, an assignee and open work', async () => {
+    const { conversation, merge, store, admin } = await setup()
+    const target = await conversation('a')
+    const source = await conversation('b')
+    await store.setConversationTags(target, ['vip', 'refund'])
+    await store.setConversationTags(source, ['refund', 'kettle'])
+    await store.setConversationAssignee(source, admin.id)
+    await store.setConversationStatus(target, 'closed')
+    expect(await (await merge(target, source)).json()).toMatchObject({
+      tags: ['vip', 'refund', 'kettle'],
+      assigneeAgentId: admin.id,
+      status: 'active',
+    })
+  })
+
+  it('leaves a closed conversation closed when both were', async () => {
+    const { conversation, merge, store } = await setup()
+    const target = await conversation('a')
+    const source = await conversation('b')
+    await store.setConversationStatus(target, 'closed')
+    await store.setConversationStatus(source, 'closed')
+    expect(await (await merge(target, source)).json()).toMatchObject({ status: 'closed' })
+  })
+
+  it('only offers and accepts conversations with the same customer', async () => {
+    const { conversation, merge, candidates, store, texts } = await setup()
+    const target = await conversation('a')
+    const same = await conversation('b', { customerEmail: 'Jordan@Customer.test' })
+    const other = await conversation('c', { customerEmail: 'sam@customer.test' })
+    const spam = await conversation('d')
+    await store.setConversationStatus(spam, 'spam')
+    expect(await candidates(target)).toEqual([same])
+    expect((await merge(target, other)).status).toBe(400)
+    expect((await merge(target, spam)).status).toBe(404)
+    expect((await merge(target, target)).status).toBe(400)
+    expect((await merge(target, 'nope')).status).toBe(400)
+    expect(await texts(target)).toEqual(['about a'])
+  })
+
+  it("hides conversations in mailboxes the Agent can't see", async () => {
+    const { conversation, merge, candidates, limited, otherMailbox, api } = await setup()
+    const target = await conversation('a')
+    const allowed = await conversation('b')
+    const hidden = await conversation('c', { mailboxId: otherMailbox.id })
+    expect(await candidates(target, limited.id)).toEqual([allowed])
+    expect(await candidates(hidden, limited.id)).toBe(404)
+    expect((await merge(target, hidden, limited.id)).status).toBe(404)
+    expect((await merge(hidden, target, limited.id)).status).toBe(404)
+    expect((await merge(target, allowed, limited.id)).status).toBe(200)
+    expect((await api(req('GET', `/api/v1/conversations/${target}/merge`))).status).toBe(401)
+  })
+})

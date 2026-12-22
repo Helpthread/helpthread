@@ -334,6 +334,20 @@ export function putAssignee(
   })
 }
 
+/** `GET /api/v1/conversations/{id}/merge` (spec §4k): what can be merged into this one. */
+export function listMergeCandidates(id: string): Promise<{ conversations: ConversationSummary[] }> {
+  return request(`/api/v1/conversations/${segment(id)}/merge`, { actingAgent: true })
+}
+
+/** `POST /api/v1/conversations/{id}/merge` (spec §4k): move `sourceId`'s messages into `id`. Can't be undone. */
+export function mergeConversation(id: string, sourceId: string): Promise<ConversationSummary> {
+  return request(`/api/v1/conversations/${segment(id)}/merge`, {
+    method: 'POST',
+    body: { conversationId: sourceId },
+    actingAgent: true,
+  })
+}
+
 export function deleteConversation(id: string): Promise<void> {
   return request(`/api/v1/conversations/${segment(id)}`, { method: 'DELETE' })
 }

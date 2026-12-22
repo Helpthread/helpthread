@@ -80,6 +80,12 @@ const CONVERSATION_TAGS: RouteDef = {
   methods: ['PUT'],
 }
 
+/** `/api/v1/conversations/{id}/merge`: list what can be merged in, and do it (spec §4k). */
+const CONVERSATION_MERGE: RouteDef = {
+  pattern: /^\/api\/v1\/conversations\/(?<id>[^/]+)\/merge$/,
+  methods: ['GET', 'POST'],
+}
+
 /** `/api/v1/conversations/{id}/assignee` — claim/release (spec §4f, v1.1), PUT only. */
 const CONVERSATION_ASSIGNEE: RouteDef = {
   pattern: /^\/api\/v1\/conversations\/(?<id>[^/]+)\/assignee$/,
@@ -372,6 +378,7 @@ const ROUTES: readonly RouteDef[] = [
   CONVERSATION_NOTES,
   CONVERSATION_TAGS,
   CONVERSATION_ASSIGNEE,
+  CONVERSATION_MERGE,
   CONVERSATION_DRAFTS,
   GMAIL_CONNECT,
   GMAIL_DISCONNECT,
@@ -424,6 +431,7 @@ export type RouteMatch =
   | { kind: 'conversation-note'; id: string }
   | { kind: 'conversation-tags'; id: string }
   | { kind: 'conversation-assignee'; id: string }
+  | { kind: 'conversation-merge'; id: string }
   | { kind: 'gmail-connect' }
   | { kind: 'gmail-disconnect' }
   | { kind: 'imap-connect' }
@@ -686,6 +694,9 @@ export function matchRoute(method: string, pathname: string): RouteMatch {
     }
     if (route === CONVERSATION_ASSIGNEE) {
       return { kind: 'conversation-assignee', id }
+    }
+    if (route === CONVERSATION_MERGE) {
+      return { kind: 'conversation-merge', id }
     }
     if (route === AGENT_PASSWORD) {
       return { kind: 'agent-password', id }
