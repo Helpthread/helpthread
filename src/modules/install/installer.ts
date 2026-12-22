@@ -183,6 +183,11 @@ export interface ModuleInstallJob {
    * delivery that ever reaches `build_pending`.
    */
   buildPollAttempts?: number
+  /**
+   * How many times the possession challenge has gone unanswered, carried the
+   * same way and for the same reason as {@link buildPollAttempts}.
+   */
+  challengeAttempts?: number
 }
 
 // --- dependencies --------------------------------------------------------
@@ -1326,8 +1331,9 @@ async function stepPollBuild(
  * onto an existing row holding a DIFFERENT secret (a genuine url
  * collision across owners, never a same-install retry). A wrong
  * answer permanently fails the install at once. No answer at all (a network
- * or HTTP error) is retried up to {@link INSTALL_MAX_ATTEMPTS} first, because
- * a brand-new domain can take a moment to serve. Either way it fails WITHOUT touching any
+ * or HTTP error) is tried {@link INSTALL_MAX_ATTEMPTS} times first, because
+ * a brand-new domain can take a moment to serve. Each try is a fresh job, so
+ * earlier steps' failures don't use up its attempts. Either way it fails WITHOUT touching any
  * previously-active endpoint (module doc's "Candidate-then-cutover,
  * concretely").
  *
@@ -1353,7 +1359,7 @@ async function stepPollBuild(
 async function stepBootstrapPending(
   deps: ModuleInstallerDeps,
   install: ModuleInstallRecord,
-  attempts: number,
+  job: ModuleInstallJob,
 ): Promise<TransitionOutcome | { retry: QueueHandlerResult }> {
   const webhookUrl = await loadWebhookUrl(deps.installs, install.id)
   const credentials = await loadIssuedCredentials(deps.installs, install.id, deps.encryptionKey)
@@ -1365,8 +1371,10 @@ async function stepBootstrapPending(
 
   if (!result.ok) {
     const unreachable = result.reason === 'network-error' || result.reason === 'http-error'
-    if (unreachable && attempts < INSTALL_MAX_ATTEMPTS) {
-      return { retry: { kind: 'retry', backoffSeconds: backoffSeconds(attempts) } }
+    const challengeAttempts = (job.challengeAttempts ?? 0) + 1
+    if (unreachable && challengeAttempts < INSTALL_MAX_ATTEMPTS) {
+      await deps.enqueueInstallJob({ ...job, challengeAttempts }, backoffSeconds(challengeAttempts))
+      return { retry: { kind: 'ack' } }
     }
     return {
       retry: await failInstall(deps, install, 'verification_failed', 'endpoint_challenge_failed'),
@@ -1621,7 +1629,7 @@ export function createModuleInstallHandler(
           }
 
           case 'bootstrap_pending': {
-            const outcome = await stepBootstrapPending(deps, install, message.attempts)
+            const outcome = await stepBootstrapPending(deps, install, job)
             if ('retry' in outcome) return outcome.retry
             if ('stop' in outcome) return outcome.stop
             install = outcome.install
