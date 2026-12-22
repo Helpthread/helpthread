@@ -44,6 +44,8 @@ export interface SmtpVerifyTransporter {
 /** Options for {@link verifySmtpConnection}. */
 export interface VerifySmtpConnectionOptions {
   host: string
+  /** The name the server's TLS certificate must match, when `host` is an already-resolved address. Defaults to `host`. */
+  servername?: string
   port: number
   /** Implicit TLS. Defaults to `true` — matches `./sender.ts`'s/`../imap/client.ts`'s own default rationale. */
   secure?: boolean
@@ -108,12 +110,13 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
  * unwrapped, on any failure.
  */
 export async function verifySmtpConnection(options: VerifySmtpConnectionOptions): Promise<void> {
-  const { host, port, secure = true, auth, timeoutMs = DEFAULT_TIMEOUT_MS } = options
+  const { host, servername, port, secure = true, auth, timeoutMs = DEFAULT_TIMEOUT_MS } = options
 
   const transporter: SmtpVerifyTransporter =
     options.transporter ??
     nodemailer.createTransport({
       host,
+      ...(servername !== undefined ? { tls: { servername } } : {}),
       port,
       secure,
       auth,

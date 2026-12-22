@@ -17,6 +17,7 @@
  *      message forever.
  */
 
+import { type AddressInfo, createServer } from 'node:net'
 import { describe, expect, it } from 'vitest'
 import type { ImapFlowLike } from './client.js'
 import { createImapClient, IMAPS_PORT, imapImplicitTlsForPort } from './client.js'
@@ -332,5 +333,30 @@ describe('imapImplicitTlsForPort', () => {
     // least-bad approximation until per-leg TLS fields exist. Fails loudly at
     // connect time — never a silent cleartext downgrade.
     expect(imapImplicitTlsForPort(1993)).toBe(false)
+  })
+})
+
+describe('createImapClient — real imapflow against a silent server', () => {
+  it('rejects without emitting an unhandled error event, which would kill the process', async () => {
+    const server = createServer((socket) => {
+      socket.on('error', () => {})
+      socket.write('* OK ready\r\n') // greets, then never answers a command
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as AddressInfo
+      const client = createImapClient({
+        host: '127.0.0.1',
+        port,
+        secure: false,
+        auth: { user: 'u', pass: 'p' },
+        timeoutMs: 200,
+      })
+      await expect(client.connect()).rejects.toThrow()
+      // The stray event arrives after the rejection; vitest fails the run on it.
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    } finally {
+      server.close()
+    }
   })
 })

@@ -50,6 +50,7 @@ import { injectInboundMessage } from '../src/dev/inject-inbound.js'
 import { seedDevData } from '../src/dev/seed.js'
 import { startWebhookWorker } from '../src/dev/webhook-worker.js'
 import { createImapConnectService } from '../src/mail/imap-connect.js'
+import { allowAnyMailHost } from '../src/mail/mail-host-guard.js'
 import type { Keyring } from '../src/mail/reply-token.js'
 import type { SenderResolver } from '../src/mail/sender-resolver.js'
 import { createImapClient } from '../src/providers/adapters/imap/index.js'
@@ -138,6 +139,8 @@ async function main(): Promise<void> {
     watchStateStore: imapWatchStateStore,
     createImapClient,
     verifySmtp: verifySmtpConnection,
+    // Local dev: a mail server on localhost is the normal case here.
+    resolveMailHost: allowAnyMailHost,
   })
 
   // Every reply in this harness goes through the console dev sender, whatever

@@ -159,10 +159,8 @@ function validateConnectInput(
  * ({@link handleGetMailboxImapConfig}) already required admin; the two
  * endpoints that actually *dial* did not, which is the wrong way round.
  *
- * This is authorization, not a full SSRF defence: it bounds *who* can name a
- * target, not *which* targets are nameable. Host/port allowlisting for
- * outbound mail connections — the equivalent of `src/webhooks/ssrf.ts` for
- * webhook URLs — is deliberately NOT attempted here and is filed separately.
+ * This bounds *who* can name a target. *Which* targets are nameable is
+ * bounded separately, by `src/mail/mail-host-guard.ts`.
  */
 function requireAdmin(actingAgent: AgentRecord | null): Response | null {
   if (actingAgent === null) {
@@ -181,7 +179,8 @@ function requireAdmin(actingAgent: AgentRecord | null): Response | null {
  *
  * - Missing/invalid JSON body, or an invalid/missing field → `400
  *   validation_failed`.
- * - A caught {@link ImapConnectError} (`imap_failed` / `smtp_failed`) → `422`
+ * - A caught {@link ImapConnectError} (`imap_failed` / `smtp_failed` /
+ *   `host_not_allowed`) → `422`
  *   with the error's own code and (already secret-free) message.
  * - `provider_conflict` → `409` instead: the address is already connected over
  *   another transport, so nothing about the submitted credentials is wrong —

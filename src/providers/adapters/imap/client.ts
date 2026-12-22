@@ -162,6 +162,8 @@ export function imapImplicitTlsForPort(port: number): boolean {
 /** Credentials + connection info for {@link createImapClient}. */
 export interface ImapClientOptions {
   host: string
+  /** The name the server's TLS certificate must match, when `host` is an already-resolved address. Defaults to `host`. */
+  servername?: string
   port: number
   /** Implicit TLS (as opposed to STARTTLS, which imapflow negotiates automatically when this is `false` and the server advertises it). Defaults to `true` — every provider in specs/mail/mailbox-connection.md §3 (Gmail, Fastmail, Zoho/Yahoo/iCloud, cPanel) offers implicit-TLS IMAP on port 993. */
   secure?: boolean
@@ -218,9 +220,10 @@ const DEFAULT_TIMEOUT_MS = 30_000
  * never runs.
  */
 function defaultCreateFlow(options: ImapClientOptions): ImapFlowLike {
-  const { host, port, secure = true, auth, timeoutMs = DEFAULT_TIMEOUT_MS } = options
-  return new ImapFlow({
+  const { host, servername, port, secure = true, auth, timeoutMs = DEFAULT_TIMEOUT_MS } = options
+  const flow = new ImapFlow({
     host,
+    ...(servername !== undefined ? { servername } : {}),
     port,
     secure,
     auth,
@@ -238,7 +241,13 @@ function defaultCreateFlow(options: ImapClientOptions): ImapFlowLike {
     connectionTimeout: timeoutMs,
     greetingTimeout: timeoutMs,
     socketTimeout: timeoutMs,
-  }) as unknown as ImapFlowLike
+  })
+  // imapflow also emits 'error' for a connection that fails after its promise
+  // has already rejected (a server that accepts and then goes silent). With no
+  // listener Node treats that as fatal and kills the whole process. The
+  // promise is what callers handle, so there is nothing more to do here.
+  flow.on('error', () => {})
+  return flow as unknown as ImapFlowLike
 }
 
 /**

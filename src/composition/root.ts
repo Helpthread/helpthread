@@ -76,6 +76,7 @@ import {
 import { createImapConnectService } from '../mail/imap-connect.js'
 import { runImapFetch } from '../mail/imap-fetch.js'
 import { type IngestDeps, ingestInboundMessage } from '../mail/ingest.js'
+import { allowAnyMailHost, resolvePublicMailHost } from '../mail/mail-host-guard.js'
 import type { Keyring } from '../mail/reply-token.js'
 import { createSenderResolver } from '../mail/sender-resolver.js'
 import { runSnoozeWake } from '../mail/snooze-wake.js'
@@ -468,6 +469,7 @@ export async function buildApp(
     watchStateStore: imapWatchStateStore,
     createImapClient,
     verifySmtp: verifySmtpConnection,
+    resolveMailHost: config.allowPrivateMailHosts ? allowAnyMailHost : resolvePublicMailHost,
   })
   // configStore/mailboxStore (HT-101 Stage 2b) back the read-only
   // `GET .../mailboxes/{id}/imap-config` handler — the SAME instances

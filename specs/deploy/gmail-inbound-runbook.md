@@ -319,6 +319,7 @@ same function.
 | `HELPTHREAD_SIGNING_SECRET` | you mint | ≥32 chars; HMAC keyring for reply/state/view tokens |
 | `HELPTHREAD_UI_SESSION_SECRET` | you mint | ≥32 chars; the UI's session-cookie secret (`web/README.md`). Enforced in production by `web/src/lib/session.ts` |
 | `HELPTHREAD_SETUP_SECRET` | you mint (C1) | **OPTIONAL, recommended** — ≥16 chars; gates `POST /setup` (issue #227), removable once the first admin exists |
+| `HELPTHREAD_ALLOW_PRIVATE_MAIL_HOSTS` | optional | `true` lets a mailbox connect to a mail server on a private, loopback or link-local address, which is otherwise refused. Only for a self-hosted mail server on the same network |
 
 > The three `GMAIL_PUBSUB*` / `GMAIL_PUSH*` vars are **all-or-nothing**. Set all
 > three to enable push, or none to run on the scheduled sweep alone. Any partial
