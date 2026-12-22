@@ -604,4 +604,32 @@ describe('Module setup API', () => {
     expect(json.install).toMatchObject({ status: 'removed', projectLeftBehind: leftBehind })
     expect(t.deleteProject).toHaveBeenCalledTimes(leftBehind ? 0 : 1)
   })
+
+  it('lets a new token finish a removal that the old token could not', async () => {
+    const t = await ready()
+    const { id } = (await t.install()).json.install
+    t.jobs.pop()
+    await t.db.query(
+      "UPDATE module_installs SET state = 'active', remote_project_id = 'prj_1' WHERE id = $1",
+      [id],
+    )
+    const remove = async () => {
+      await t.call('DELETE', `/modules/installs/${id}`, {
+        stepUpToken: await t.stepUp(`modules.remove:${id}`),
+      })
+      return t.runJob()
+    }
+    t.deleteProject.mockRejectedValueOnce(new Error('HTTP 403'))
+    expect((await remove())?.kind).toBe('retry')
+
+    const replaced = await t.call('PUT', '/modules/hosting', {
+      teamId: 'team_abc123',
+      token: 'vercel-token-SECRET-new',
+      stepUpToken: await t.stepUp('modules.hosting.connect'),
+    })
+    expect(replaced.status).toBe(200)
+    expect(await remove()).toEqual({ kind: 'ack' })
+    const { json } = await t.call('GET', `/modules/installs/${id}`)
+    expect(json.install).toMatchObject({ status: 'removed', projectLeftBehind: false })
+  })
 })

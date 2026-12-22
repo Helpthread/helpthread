@@ -91,7 +91,8 @@ and drafts already written, stay.
 
 `projectLeftBehind: true` on a removed install means its Vercel team is no longer
 connected, so delete the project in Vercel yourself. If a removal seems stuck,
-send it again.
+connect the same Vercel team with a new token if the old one stopped working,
+then send the removal again.
 
 ## Not yet possible
 
