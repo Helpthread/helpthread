@@ -699,14 +699,15 @@ export function ConversationScreen({
   const [deleteArmed, setDeleteArmed] = useState(false)
   const deleteDisarmTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Guards changeStatus against concurrent status changes: while one request
-  // is in flight, a second click is a no-op rather than racing it — so
-  // `previous` (captured per-call for rollback) is always a value the server
-  // actually confirmed, never another in-flight call's unconfirmed optimism.
+  // is in flight, a second click is a no-op rather than racing it.
   const statusChangeInFlight = useRef(false)
   // The server can change the status itself (approving a draft reopens a closed
   // conversation), so follow what a refresh reports, unless a status the Agent
-  // just picked is still being saved.
+  // just picked is still being saved. `confirmedStatus` is the last one the
+  // server reported either way: what a failed save falls back to.
+  const confirmedStatus = useRef(conversation.status)
   useEffect(() => {
+    confirmedStatus.current = conversation.status
     if (!statusChangeInFlight.current) setLocalStatus(conversation.status)
   }, [conversation.status])
 
@@ -857,6 +858,7 @@ export function ConversationScreen({
         idempotencyKey.current = crypto.randomUUID()
         setComposerOpen(false)
         if (wasClosedOrSpam) {
+          confirmedStatus.current = 'active'
           setLocalStatus('active')
           showToast({
             title: 'Reply sent — conversation reopened',
@@ -1005,17 +1007,17 @@ export function ConversationScreen({
   // seconds later with no explanation.
   async function changeStatus(next: ConversationStatus): Promise<void> {
     if (statusChangeInFlight.current) return
-    const previous = status
     statusChangeInFlight.current = true
     setStatusMenuOpen(false)
     setLocalStatus(next)
     try {
       const result = await setStatusAction(conversation.id, next)
       if (!result.ok) {
-        setLocalStatus(previous)
+        setLocalStatus(confirmedStatus.current)
         showToast({ title: "Couldn't update the conversation", detail: 'Please try again.' })
         return
       }
+      confirmedStatus.current = next
       showToast({ title: `Marked ${next}` })
     } catch {
       // The server-action POST itself never completed (offline, unreachable,
@@ -1023,7 +1025,7 @@ export function ConversationScreen({
       // resolving {ok:false}. Treat exactly like a rejected update: roll
       // back the optimistic pill and tell the Agent, instead of stranding
       // the UI in a status the server never applied.
-      setLocalStatus(previous)
+      setLocalStatus(confirmedStatus.current)
       showToast({ title: "Couldn't update the conversation", detail: 'Please try again.' })
     } finally {
       statusChangeInFlight.current = false
