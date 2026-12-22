@@ -187,3 +187,66 @@ export interface ConversationListResponse {
   conversations: ConversationSummary[]
   nextCursor: string | null
 }
+
+// --- Modules (docs/modules/hosting-and-license.md, docs/modules/installing.md) ---
+
+/** What is connected, as fingerprints. `available` is false when the deployment isn't set up for modules. */
+export interface ModuleSetup {
+  available: boolean
+  hosting: {
+    provider: 'vercel'
+    teamId: string
+    tokenFingerprint: string
+    connectedAt: string
+  } | null
+  license: { fingerprint: string; lastFour: string; updatedAt: string } | null
+}
+
+export interface CatalogModule {
+  slug: string
+  name: string
+  summary: string
+  category: string | null
+  /** `null` when nothing has been released yet. */
+  latestVersion: string | null
+  priceUsd: number | null
+  billingInterval: string | null
+  docsUrl: string | null
+  changelogUrl: string | null
+}
+
+export interface ModuleSetting {
+  name: string
+  required: boolean
+  sensitive: boolean
+  description: string
+}
+
+/** What one release needs from the admin before it can be installed. */
+export interface ModuleRelease {
+  module: string
+  version: string
+  canTriage: boolean
+  settings: ModuleSetting[]
+}
+
+export type ModuleInstallStatus = 'installing' | 'active' | 'failed' | 'removing' | 'removed'
+
+export interface ModuleInstall {
+  id: string
+  module: string
+  version: string
+  status: ModuleInstallStatus
+  step: string
+  failureReason: string | null
+  projectLeftBehind: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ModuleInstallEvent {
+  step: string
+  reason: string | null
+  agentId: string | null
+  at: string
+}

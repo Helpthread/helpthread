@@ -3,7 +3,9 @@
 Once [hosting and a license key](./hosting-and-license.md) are connected,
 Helpthread can install a marketplace module for you: it creates a project in
 your Vercel team, deploys the module there, and checks it before sending it any
-events. This page covers the API. All of it is for admin Agents only.
+events. Admins can do all of this
+under **Manage → Modules**. This page covers the API behind it, which is for admin
+Agents only.
 
 ## Finding a module
 

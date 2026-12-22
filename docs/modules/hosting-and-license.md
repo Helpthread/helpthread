@@ -1,8 +1,9 @@
 # Connecting hosting and a license key
 
 Before Helpthread can install a module for you, it needs two things: a Vercel
-team to run the module in, and your marketplace license key. This page covers
-the API for both. All of it is for admin Agents only.
+team to run the module in, and your marketplace license key. Admins can add
+both under **Manage → Modules → Set up**. This page covers what the deployment needs
+first, and the API, which is for admin Agents only.
 
 ## Use a separate Vercel team
 
