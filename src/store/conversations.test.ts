@@ -2006,6 +2006,39 @@ describe('createConversationStore', () => {
         expect(resolved.draftResolvedAt).toBeInstanceOf(Date)
       })
 
+      it('approve that loses to a discard does not reopen a closed conversation', async () => {
+        const { store, db } = await freshStore()
+        const assistantId = await createTestAssistant(db)
+        const agentId = await createTestAgent(db)
+        const { conversationId } = await store.createConversation(newConversation())
+        const draft = await store.appendDraft(conversationId, {
+          assistantId,
+          bodyText: 'Draft two Agents are looking at.',
+          idempotencyKey: 'approve-loses-1',
+        })
+        if (!draft.ok) throw new Error('unreachable')
+        await store.setConversationStatus(conversationId, 'closed')
+        await store.resolveDraft({
+          action: 'discard',
+          threadId: draft.threadId,
+          resolvedByAgentId: agentId,
+        })
+
+        const approved = await store.resolveDraft({
+          action: 'approve',
+          threadId: draft.threadId,
+          resolvedByAgentId: agentId,
+          messageId: '<ht.k1.c1.t3.sig@mail.example.test>',
+          sendEnvelope: testEnvelope,
+          inReplyTo: null,
+          edited: false,
+        })
+
+        expect(approved).toBeNull()
+        const conversation = await store.getConversation(conversationId)
+        expect(conversation?.status).toBe('closed')
+      })
+
       it('returns null for an unknown threadId, a non-draft thread, or a draft already resolved', async () => {
         const { store, db } = await freshStore()
         const assistantId = await createTestAssistant(db)

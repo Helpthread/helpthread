@@ -105,7 +105,7 @@ describe('approveDraft', () => {
     const sender = fakeSender()
 
     const result = await approveDraft(
-      { conversation, draftThreadId, resolvedByAgentId: agentId },
+      { conversation, draftThreadId, resolvedByAgentId: agentId, from: supportAddress },
       { store, sender, keyring, mailDomain },
     )
 
@@ -155,6 +155,7 @@ describe('approveDraft', () => {
         conversation,
         draftThreadId,
         resolvedByAgentId: agentId,
+        from: supportAddress,
         edit: { bodyText: 'Edited by the Agent before sending.' },
       },
       { store, sender, keyring, mailDomain },
@@ -185,7 +186,7 @@ describe('approveDraft', () => {
     const openTracking = { publicBaseUrl: 'https://desk.example.test' }
 
     const result = await approveDraft(
-      { conversation, draftThreadId, resolvedByAgentId: agentId },
+      { conversation, draftThreadId, resolvedByAgentId: agentId, from: supportAddress },
       { store, sender, keyring, mailDomain, openTracking },
     )
 
@@ -214,7 +215,7 @@ describe('approveDraft', () => {
     const sender = fakeSender()
 
     await approveDraft(
-      { conversation, draftThreadId, resolvedByAgentId: agentId },
+      { conversation, draftThreadId, resolvedByAgentId: agentId, from: supportAddress },
       { store, sender, keyring, mailDomain },
     )
 
@@ -235,6 +236,7 @@ describe('approveDraft', () => {
         conversation,
         draftThreadId: '00000000-0000-4000-8000-000000000000',
         resolvedByAgentId: agentId,
+        from: supportAddress,
       },
       { store, sender, keyring, mailDomain },
     )
@@ -258,7 +260,7 @@ describe('approveDraft', () => {
 
     const sender = fakeSender()
     const result = await approveDraft(
-      { conversation, draftThreadId, resolvedByAgentId: agentId },
+      { conversation, draftThreadId, resolvedByAgentId: agentId, from: supportAddress },
       { store, sender, keyring, mailDomain },
     )
 
@@ -281,7 +283,12 @@ describe('approveDraft', () => {
 
     const sender = fakeSender()
     const result = await approveDraft(
-      { conversation: staleConversation, draftThreadId, resolvedByAgentId: agentId },
+      {
+        conversation: staleConversation,
+        draftThreadId,
+        resolvedByAgentId: agentId,
+        from: supportAddress,
+      },
       { store, sender, keyring, mailDomain },
     )
 
@@ -306,7 +313,12 @@ describe('approveDraft', () => {
 
     const sender = fakeSender()
     const result = await approveDraft(
-      { conversation: staleConversation, draftThreadId, resolvedByAgentId: agentId },
+      {
+        conversation: staleConversation,
+        draftThreadId,
+        resolvedByAgentId: agentId,
+        from: supportAddress,
+      },
       { store, sender, keyring, mailDomain },
     )
 
@@ -326,7 +338,7 @@ describe('approveDraft', () => {
     const { conversation, draftThreadId } = await seedConversationWithDraft(store, assistantId)
 
     const result = await approveDraft(
-      { conversation, draftThreadId, resolvedByAgentId: agentId },
+      { conversation, draftThreadId, resolvedByAgentId: agentId, from: supportAddress },
       { store, sender: failingSender(), keyring, mailDomain },
     )
 

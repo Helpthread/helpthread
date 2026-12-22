@@ -189,6 +189,7 @@ async function runBothFlows(openTracking?: {
       conversation: conversationB,
       draftThreadId: draftResult.threadId,
       resolvedByAgentId: agentId,
+      from: supportAddress,
       // No `edit` — an UNEDITED approve, per the spec's acceptance bar.
     },
     {

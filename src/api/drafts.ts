@@ -19,6 +19,7 @@
 import { approveDraft } from '../mail/approve-draft.js'
 import type { Keyring } from '../mail/reply-token.js'
 import type { SelfEchoGuardDeps } from '../mail/send.js'
+import { SenderResolutionError, type SenderResolver } from '../mail/sender-resolver.js'
 import type { EmailSender } from '../providers/index.js'
 import type { AgentRecord } from '../store/agents.js'
 import type { AssistantRecord } from '../store/assistants.js'
@@ -31,7 +32,8 @@ import { isUuid } from './uuid.js'
 /** Dependencies every handler in this module may need. */
 export interface DraftsHandlerDeps {
   store: ConversationStore
-  sender: EmailSender
+  /** Resolves the transport and `from` address from the conversation's OWN mailbox — the same resolver `handleReply` uses, so an approved draft and a typed reply leave from the same inbox. */
+  senderResolver: SenderResolver
   keyring: Keyring
   mailDomain: string
   supportAddress: string
@@ -338,16 +340,36 @@ export async function handleApproveDraft(
     )
   }
 
+  // Before anything is written: an inbox that can't send leaves the draft
+  // awaiting review, so it can still be approved once the inbox is fixed.
+  let sender: EmailSender
+  let from: string
+  try {
+    const resolved = await deps.senderResolver.resolve(conversation.mailboxId)
+    sender = resolved.sender
+    from = resolved.from
+  } catch (err) {
+    if (err instanceof SenderResolutionError) {
+      return apiError(
+        502,
+        'send_failed',
+        'The draft could not be sent — this inbox is not configured for sending.',
+      )
+    }
+    throw err
+  }
+
   const result = await approveDraft(
     {
       conversation,
       draftThreadId: threadId,
       resolvedByAgentId: actingAgent.id,
+      from,
       edit: parsedEdit.edit,
     },
     {
       store: deps.store,
-      sender: deps.sender,
+      sender,
       keyring: deps.keyring,
       mailDomain: deps.mailDomain,
       ...(deps.openTracking !== undefined ? { openTracking: deps.openTracking } : {}),

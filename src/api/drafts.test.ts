@@ -13,6 +13,7 @@ import { createPasswordAuthProvider } from '../auth/password-provider.js'
 import { createPgliteDb, type Db } from '../db/client.js'
 import { migrate } from '../db/migrate.js'
 import type { Keyring } from '../mail/reply-token.js'
+import { SenderResolutionError, type SenderResolver } from '../mail/sender-resolver.js'
 import type { EmailSender, OutboundEmail } from '../providers/index.js'
 import { type AgentRecord, type AgentStore, createAgentStore } from '../store/agents.js'
 import {
@@ -63,7 +64,9 @@ describe('Drafts API + Assistant capability gate (HT-70)', () => {
     db = undefined
   })
 
-  async function freshApi(overrides: { sender?: EmailSender } = {}): Promise<{
+  async function freshApi(
+    overrides: { sender?: EmailSender; senderResolver?: SenderResolver } = {},
+  ): Promise<{
     db: Db
     store: ConversationStore
     agentStore: AgentStore
@@ -82,7 +85,7 @@ describe('Drafts API + Assistant capability gate (HT-70)', () => {
       store,
       apiToken: TOKEN,
       sender: overrides.sender ?? defaultSender,
-      senderResolver: {
+      senderResolver: overrides.senderResolver ?? {
         resolve: async () => ({ sender: overrides.sender ?? defaultSender, from: SUPPORT_ADDRESS }),
       },
       keyring: KEYRING,
@@ -493,6 +496,70 @@ describe('Drafts API + Assistant capability gate (HT-70)', () => {
       expect(body.bodyText).toBe('Suggested reply.')
       expect(sent).toHaveLength(1)
       expect(sent[0].to).toEqual(['customer@example.test'])
+    })
+
+    it("goes out through the conversation's own mailbox, not the deployment default", async () => {
+      const billing = createFakeSender()
+      const resolvedFor: (string | null)[] = []
+      const { api, store, agentStore, assistantStore, sent } = await freshApi({
+        senderResolver: {
+          resolve: async (mailboxId) => {
+            resolvedFor.push(mailboxId)
+            return { sender: billing.sender, from: 'billing@example.test' }
+          },
+        },
+      })
+      const agent = await createActiveAgent(agentStore)
+      const { token } = await createActiveAssistant(assistantStore)
+      const { conversationId, threadId } = await seedDraft(api, store, token)
+      const mailboxId = randomUUID()
+      const realGet = store.getConversationByThreadId.bind(store)
+      store.getConversationByThreadId = async (...args) => {
+        const conversation = await realGet(...args)
+        return conversation === null ? null : { ...conversation, mailboxId }
+      }
+
+      const res = await api(
+        req('POST', `/api/v1/drafts/${threadId}/approve`, { agentId: agent.id }),
+      )
+
+      expect(res.status).toBe(200)
+      expect(resolvedFor).toEqual([mailboxId])
+      expect(sent).toHaveLength(0)
+      expect(billing.sent).toHaveLength(1)
+      expect(billing.sent[0].from).toBe('billing@example.test')
+      // Persisted too: the delivery worker refuses to retry a row whose
+      // stored address differs from its mailbox's.
+      const stored = await store.getConversation(conversationId)
+      expect(stored?.threads.find((t) => t.id === threadId)?.fromAddress).toBe(
+        'billing@example.test',
+      )
+    })
+
+    it('leaves the draft awaiting review when its mailbox cannot send', async () => {
+      const { api, store, agentStore, assistantStore, sent } = await freshApi({
+        senderResolver: {
+          resolve: async () => {
+            throw new SenderResolutionError('mailbox-not-found', 'gone')
+          },
+        },
+      })
+      const agent = await createActiveAgent(agentStore)
+      const { token } = await createActiveAssistant(assistantStore)
+      const { conversationId, threadId } = await seedDraft(api, store, token)
+
+      const res = await api(
+        req('POST', `/api/v1/drafts/${threadId}/approve`, { agentId: agent.id }),
+      )
+
+      expect(res.status).toBe(502)
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe('send_failed')
+      expect(sent).toHaveLength(0)
+      const stored = await store.getConversation(conversationId)
+      expect(stored?.threads.find((t) => t.id === threadId)).toMatchObject({
+        draftStatus: 'awaiting_review',
+        deliveryStatus: null,
+      })
     })
 
     it('approve with edits overrides the body and is delivered with the edited content', async () => {
