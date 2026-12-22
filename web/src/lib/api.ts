@@ -327,6 +327,7 @@ export function uploadReplyAttachment(
     method: 'POST',
     rawBody: file.content,
     headers: { 'Content-Type': file.contentType },
+    actingAgent: true,
     timeoutMs: FILE_REQUEST_TIMEOUT_MS,
   })
 }
