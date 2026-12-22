@@ -214,6 +214,15 @@ export function createSmtpEmailSender(options: SmtpEmailSenderOptions): EmailSen
           subject: email.subject,
           text: email.text,
           html: email.html,
+          ...(email.attachments !== undefined
+            ? {
+                attachments: email.attachments.map((attachment) => ({
+                  filename: attachment.filename,
+                  contentType: attachment.contentType,
+                  content: Buffer.from(attachment.content),
+                })),
+              }
+            : {}),
         }),
         timeoutMs,
       )

@@ -56,6 +56,21 @@ describe('createSmtpEmailSender', () => {
     expect(result.providerMessageId).not.toBe(email.messageId)
   })
 
+  it('passes files on, and adds nothing when there are none', async () => {
+    const sendMail = vi.fn(async (_mailOptions: nodemailer.SendMailOptions) => ({ messageId: 'x' }))
+    const sender = createSmtpEmailSender({ ...baseOptions, transporter: { sendMail } })
+    const content = new TextEncoder().encode('file body')
+    await sender.send(email)
+    await sender.send({
+      ...email,
+      attachments: [{ filename: 'a.txt', contentType: 'text/plain', content }],
+    })
+    expect(sendMail.mock.calls[0]?.[0]).not.toHaveProperty('attachments')
+    expect(sendMail.mock.calls[1]?.[0].attachments).toEqual([
+      { filename: 'a.txt', contentType: 'text/plain', content: Buffer.from('file body') },
+    ])
+  })
+
   it('declares maxSendMs equal to the timeout it actually enforces (default and custom)', () => {
     const transporter: SmtpTransporter = { sendMail: async () => ({ messageId: 'x' }) }
 

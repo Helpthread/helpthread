@@ -69,6 +69,7 @@
  * body verbatim — both verified in `mime.test.ts`.
  */
 
+import { randomUUID } from 'node:crypto'
 import { createMimeMessage } from 'mimetext/browser'
 import type { OutboundEmail } from '../../email-sender.js'
 
@@ -178,8 +179,60 @@ export function buildRawMessage(email: OutboundEmail): string {
     msg.addMessage({ contentType: 'text/html', data: base64Body(email.html), encoding: 'base64' })
   }
 
-  return msg.asRaw()
+  // mimetext writes a filename LITERALLY, with no way to encode one, so each
+  // file goes in under a placeholder that is swapped for the real, encoded
+  // header parameters afterwards. Bodies are base64 by now, so the quoted
+  // placeholder can only match the two headers it was written to.
+  const marker = randomUUID()
+  const attachments = email.attachments ?? []
+  for (const [index, attachment] of attachments.entries()) {
+    msg.addAttachment({
+      filename: `${marker}-${index}`,
+      contentType: CONTENT_TYPE.test(attachment.contentType)
+        ? attachment.contentType
+        : 'application/octet-stream',
+      data: wrapBase64(Buffer.from(attachment.content)),
+      encoding: 'base64',
+    })
+  }
+  return attachments.reduce((raw, attachment, index) => {
+    const { ascii, encoded } = filenameParameters(attachment.filename)
+    return raw
+      .replace(`; name="${marker}-${index}"`, () => `; name="${ascii}"`)
+      .replace(
+        `; filename="${marker}-${index}"`,
+        () => `; filename="${ascii}";\r\n filename*=UTF-8''${encoded}`,
+      )
+  }, msg.asRaw())
 }
+
+/** A plain `type/subtype`, with nothing that could end the header early. */
+const CONTENT_TYPE = /^[a-z0-9][a-z0-9.+-]{0,99}\/[a-z0-9][a-z0-9.+-]{0,99}$/i
+
+/**
+ * A filename as header parameters: an ASCII form for old mail clients, and the
+ * real name encoded per RFC 2231. The name comes from whoever uploaded the
+ * file, so quotes, separators and control characters never reach the header.
+ * The length is capped, keeping the extension, to stay within a header line.
+ */
+function filenameParameters(filename: string): { ascii: string; encoded: string } {
+  const name = filename.replace(CONTROL_ALL, ' ').replace(/[\\/]/g, '_').trim() || 'attachment'
+  const extension = /\.[a-z0-9]{1,10}$/i.exec(name)?.[0] ?? ''
+  const short =
+    truncateToOctets(name.slice(0, name.length - extension.length), MAX_FILENAME_OCTETS) + extension
+  // Half an emoji (a lone surrogate) can't be encoded; this turns it into "?".
+  const wellFormed = Buffer.from(short, 'utf8').toString('utf8')
+  return {
+    ascii: short.replace(/[^\x20-\x7e]|"/g, '_'),
+    encoded: encodeURIComponent(wellFormed).replace(
+      /['()*]/g,
+      (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+    ),
+  }
+}
+
+/** Longest filename sent, before its extension. Encoding can triple it. */
+const MAX_FILENAME_OCTETS = 200
 
 /** Any C0 control char (incl. CR/LF/TAB) or DEL — the header-injection vector. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control chars are the MATCH TARGET -- this is the header-injection guard (assertHeaderSafe); the rule catches accidental control chars, these are deliberate.
@@ -206,7 +259,11 @@ function assertHeaderSafe(label: string, value: string): void {
 
 /** Base64-encode a UTF-8 body and wrap at 76 chars per CRLF-separated line (RFC 2045 line-length safe). */
 function base64Body(data: string): string {
-  const b64 = Buffer.from(data, 'utf8').toString('base64')
+  return wrapBase64(Buffer.from(data, 'utf8'))
+}
+
+function wrapBase64(bytes: Buffer): string {
+  const b64 = bytes.toString('base64')
   const lines: string[] = []
   for (let i = 0; i < b64.length; i += 76) {
     lines.push(b64.slice(i, i + 76))

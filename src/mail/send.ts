@@ -160,8 +160,13 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import type { EmailSender } from '../providers/index.js'
-import type { ConversationStore, SendEnvelope, StoredThread } from '../store/conversations.js'
+import type { BlobStore, EmailSender, OutboundAttachment } from '../providers/index.js'
+import type {
+  ConversationStore,
+  OutboundAttachmentRef,
+  SendEnvelope,
+  StoredThread,
+} from '../store/conversations.js'
 import type { InboundDeliveryStore } from '../store/inbound-deliveries.js'
 import type { MailboxStore } from '../store/mailboxes.js'
 import { injectTrackingPixel, mintViewToken, pixelUrlFor } from './open-tracking.js'
@@ -266,6 +271,8 @@ export interface SendReplyDeps {
   openTracking?: { publicBaseUrl: string }
   /** See {@link SelfEchoGuardDeps}. ABSENT BY DEFAULT — see that interface's doc comment. */
   selfEchoGuard?: SelfEchoGuardDeps
+  /** Holds the files of {@link SendReplyInput.attachments}. Without it, a reply with files fails. */
+  blobStore?: BlobStore
 }
 
 /** One outbound reply to an existing conversation (specs/mail/sending.md §5: reply-only in this increment). */
@@ -319,6 +326,8 @@ export interface SendReplyInput {
    * existed.
    */
   thenSetStatus?: 'closed' | 'pending'
+  /** Files to send along, already in {@link SendReplyDeps.blobStore}. Like the body, a replay sends the original's. */
+  attachments?: OutboundAttachmentRef[]
 }
 
 /**
@@ -426,6 +435,9 @@ export async function sendReply(
     ...(input.cc !== undefined ? { cc: input.cc } : {}),
     subject: input.subject,
     references,
+    ...(input.attachments !== undefined && input.attachments.length > 0
+      ? { attachments: input.attachments }
+      : {}),
   }
 
   const appended = await store.appendThread(
@@ -519,8 +531,46 @@ export async function sendReply(
     store,
     sender,
     selfEchoGuard: deps.selfEchoGuard,
+    blobStore: deps.blobStore,
   })
 }
+
+/**
+ * Read a message's files. Rejects when any of them can't be had, so that the
+ * attempt counts as failed: mail never goes out without files it should have.
+ * Bounded, because the caller holds a delivery lease.
+ */
+async function loadAttachments(
+  refs: OutboundAttachmentRef[] | undefined,
+  blobStore: BlobStore | undefined,
+): Promise<{ attachments?: OutboundAttachment[] }> {
+  if (refs === undefined || refs.length === 0) return {}
+  if (blobStore === undefined) throw new Error('this message has files but no blob store is wired')
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const attachments = await Promise.race([
+      Promise.all(
+        refs.map(async ({ filename, contentType, blobKey }) => ({
+          filename,
+          contentType,
+          content: await blobStore.get(blobKey),
+        })),
+      ),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('reading the attached files took too long')),
+          ATTACHMENT_LOAD_TIMEOUT_MS,
+        )
+      }),
+    ])
+    return { attachments }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Together with a sender's own limit (30 s), well inside {@link DEFAULT_LEASE_MS}. */
+const ATTACHMENT_LOAD_TIMEOUT_MS = 30_000
 
 /**
  * The original (pre-HT-16) fresh-send flow: send via the provider, then mark
@@ -551,6 +601,7 @@ async function sendFreshAndMark(
       subject: input.subject,
       text: input.text,
       html: input.html,
+      ...(await loadAttachments(input.attachments, deps.blobStore)),
     })
   } catch {
     // The provider REJECTED the message — nothing was delivered. Move the
@@ -654,7 +705,13 @@ async function suppressSelfEcho(
  */
 export async function attemptDeliveryOfClaimedThread(
   thread: StoredThread,
-  deps: { store: ConversationStore; sender: EmailSender; selfEchoGuard?: SelfEchoGuardDeps },
+  deps: {
+    store: ConversationStore
+    sender: EmailSender
+    selfEchoGuard?: SelfEchoGuardDeps
+    /** Needed to send a thread that has files; without it, that attempt fails. */
+    blobStore?: BlobStore
+  },
 ): Promise<
   | { ok: true; threadId: string; messageId: string; delivery: 'sent' }
   | {
@@ -687,6 +744,7 @@ export async function attemptDeliveryOfClaimedThread(
       subject: envelope.subject,
       text: thread.bodyText ?? undefined,
       html: thread.bodyHtml ?? undefined,
+      ...(await loadAttachments(envelope.attachments, deps.blobStore)),
     })
   } catch {
     let persistedStatus: 'failed' | 'pending' = 'pending'

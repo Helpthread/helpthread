@@ -72,7 +72,7 @@ interface ThreadView {
                              // enabled (§4g) — first time the customer viewed the reply;
                              // null until then, always null for inbound and notes
   attachments: AttachmentView[]
-                             // inbound attachments this thread carries. [] when
+                             // files this thread carries, received or sent. [] when
                              // there are none, OR when the deployment hasn't wired the
                              // attachment read-path deps (config-gated, absent by default
                              // — same posture as open tracking, §4g)
@@ -225,7 +225,7 @@ stored, and passed to `sendReply`: non-empty and **at most 255 characters**. A m
 header, one empty after trimming, or a trimmed value over 255 characters is `400
 validation_failed`, checked before the body is parsed.
 
-Body: `{ text: string; html?: string; thenSetStatus?: 'closed' | 'pending' }` — `text`
+Body: `{ text: string; html?: string; thenSetStatus?: 'closed' | 'pending'; attachments?: string[] }` — `text`
 1–5000 chars, server-enforced; `html` optional; `thenSetStatus` optional (v1.1, "Send &
 Close"). The Agent supplies only the message; every mail header is DERIVED server-side, so
 the client never sets recipients or threading headers:
@@ -472,6 +472,21 @@ cross-mailbox `{replyId}`.
 Writes are admin-only in v1; a future increment may relax authoring to any Agent. `GET` is
 open to every Agent so the picker works regardless of who authored the library.
 
+### 4l. `POST /api/v1/conversations/{id}/attachments?filename=…`: a file for a reply
+
+The request body is the file itself, at most 4 MB (serverless hosts refuse bigger requests), with
+its type in `Content-Type`. `filename` is 1 to 255 characters. One file per request.
+
+`201 { id, filename, contentType, size }`. Put the `id` in `attachments` when posting the reply
+(§4a): at most 10 files, 18 MB together. An `id` only works in the conversation it was uploaded to.
+It is opaque, and long.
+
+The reply is refused with `400` if any `id` isn't valid. A reply never goes out without a file it
+should have: if one can't be read when sending, the attempt fails (`502 send_failed`) and can be
+retried like any other. An uploaded file that is never sent stays in storage.
+
+`404` when the conversation doesn't exist, or the deployment has no attachment storage.
+
 ## 5. Security notes
 
 - **`bodyHtml` is untrusted and unsanitized.** The parser stores inbound HTML verbatim,
@@ -520,8 +535,6 @@ open to every Agent so the picker works regardless of who authored the library.
   separate API with its own spec (`specs/api/customer-conversations-v1.md`), whose §4a
   defines a customer-visible thread as never `direction: 'note'`.
 - No mailbox management, no search, no realtime, no webhooks-out, no tag-filtered listing.
-- No attachment upload on reply — the READ side is wired (`ThreadView.attachments`), but an
-  Agent still cannot attach a file to an outbound reply.
 - Framework-agnostic by construction: handlers are `Request → Response`; a Vercel/Next
   adapter is a thin deploy-time wrapper, not part of this spec.
 

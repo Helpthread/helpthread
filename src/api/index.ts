@@ -103,6 +103,7 @@ import {
   handleImapConnect,
   type ImapConnectDeps,
 } from './imap-connect.js'
+import { handleUploadAttachment } from './reply-attachments.js'
 import type { ApiError } from './responses.js'
 import { apiError } from './responses.js'
 import {
@@ -645,6 +646,15 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
             { store: deps.store, agentStore: deps.agents.store },
           )
 
+        case 'conversation-attachments':
+          return deps.attachments !== undefined
+            ? await handleUploadAttachment(route.id, request, {
+                store: deps.store,
+                blobStore: deps.attachments.blobStore,
+                keyring: deps.keyring,
+              })
+            : apiError(404, 'not_found', 'No such route.')
+
         case 'conversation-reply':
           // Never reachable by an assistant caller (the capability gate
           // above already refused it), so this is always a service caller —
@@ -656,6 +666,7 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
             keyring: deps.keyring,
             mailDomain: deps.mailDomain,
             authorAgentId: (await resolveActingAgent(request, deps.agents.store))?.id ?? null,
+            ...(deps.attachments !== undefined ? { blobStore: deps.attachments.blobStore } : {}),
             ...(deps.openTracking !== undefined ? { openTracking: deps.openTracking } : {}),
             ...(deps.selfEchoGuard !== undefined ? { selfEchoGuard: deps.selfEchoGuard } : {}),
           })

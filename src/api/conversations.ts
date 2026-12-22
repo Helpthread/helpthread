@@ -30,6 +30,7 @@ import {
   type StoredThread,
 } from '../store/conversations.js'
 import { decodeCursor, encodeCursor } from './cursor.js'
+import { resolveAttachments } from './reply-attachments.js'
 import { apiError, json, noContent } from './responses.js'
 import { isUuid } from './uuid.js'
 
@@ -428,6 +429,8 @@ export async function handleReply(
     mailDomain: string
     openTracking?: { publicBaseUrl: string }
     selfEchoGuard?: SelfEchoGuardDeps
+    /** Holds the files attached to replies (spec §4l). */
+    blobStore?: BlobStore
     /** HT-70 (spec §3's author-identity forward-carry): the acting Agent's id from `X-Helpthread-Agent-Id`, or `null` when absent/unknown — `src/api/index.ts` resolves this before dispatch. Never an error when absent (spec §9 decision 4). */
     authorAgentId?: string | null
   },
@@ -477,7 +480,7 @@ export async function handleReply(
     return apiError(
       400,
       'validation_failed',
-      `text is required and must be ${MIN_REPLY_TEXT_LENGTH}-${MAX_REPLY_TEXT_LENGTH} characters; html, if present, must be a string.`,
+      `text is required and must be ${MIN_REPLY_TEXT_LENGTH}-${MAX_REPLY_TEXT_LENGTH} characters; html, if present, must be a string; attachments, if present, must be a list of ids.`,
     )
   }
 
@@ -492,6 +495,9 @@ export async function handleReply(
   if (conversation === null || conversation.status === 'deleted') {
     return apiError(404, 'not_found', 'No conversation with that id.')
   }
+
+  const attachments = resolveAttachments(replyBody.attachments ?? [], conversation.id, deps.keyring)
+  if (typeof attachments === 'string') return apiError(400, 'validation_failed', attachments)
 
   const { subject, inReplyTo, references } = deriveReplyHeaders(conversation)
 
@@ -537,6 +543,7 @@ export async function handleReply(
       idempotencyKey,
       authorAgentId: deps.authorAgentId ?? null,
       thenSetStatus: replyBody.thenSetStatus,
+      attachments,
     },
     {
       store: deps.store,
@@ -545,6 +552,7 @@ export async function handleReply(
       mailDomain: deps.mailDomain,
       ...(deps.openTracking !== undefined ? { openTracking: deps.openTracking } : {}),
       ...(deps.selfEchoGuard !== undefined ? { selfEchoGuard: deps.selfEchoGuard } : {}),
+      ...(deps.blobStore !== undefined ? { blobStore: deps.blobStore } : {}),
     },
   )
 
@@ -873,6 +881,8 @@ interface ReplyRequestBody {
   html?: string
   /** "Send & Close" (HT-78) — see {@link handleReply}'s doc comment. */
   thenSetStatus?: 'closed' | 'pending'
+  /** Ids from the upload endpoint (spec §4l), not yet checked. */
+  attachments?: string[]
 }
 
 /**
@@ -883,7 +893,7 @@ interface ReplyRequestBody {
  */
 function parseReplyBody(raw: unknown): ReplyRequestBody | null {
   if (typeof raw !== 'object' || raw === null) return null
-  const { text, html, thenSetStatus } = raw as Record<string, unknown>
+  const { text, html, thenSetStatus, attachments } = raw as Record<string, unknown>
 
   if (
     typeof text !== 'string' ||
@@ -896,11 +906,18 @@ function parseReplyBody(raw: unknown): ReplyRequestBody | null {
   if (thenSetStatus !== undefined && thenSetStatus !== 'closed' && thenSetStatus !== 'pending') {
     return null
   }
+  if (
+    attachments !== undefined &&
+    !(Array.isArray(attachments) && attachments.every((id) => typeof id === 'string'))
+  ) {
+    return null
+  }
 
   return {
     text,
     ...(html !== undefined ? { html } : {}),
     ...(thenSetStatus !== undefined ? { thenSetStatus } : {}),
+    ...(attachments !== undefined ? { attachments } : {}),
   }
 }
 

@@ -5,7 +5,12 @@
  */
 
 export type { BlobStore } from './blob.js'
-export type { EmailSender, EmailSendResult, OutboundEmail } from './email-sender.js'
+export type {
+  EmailSender,
+  EmailSendResult,
+  OutboundAttachment,
+  OutboundEmail,
+} from './email-sender.js'
 export type {
   InboundEmailProvider,
   ProviderSpamVerdict,
