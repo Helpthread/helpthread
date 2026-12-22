@@ -140,6 +140,8 @@ export interface AppConfig {
    * refuses with `409 conflict` (the admin-set-password fallback remains).
    */
   uiBaseUrl?: string
+  /** `HELPTHREAD_ALLOW_PRIVATE_MAIL_HOSTS=true` — let a mailbox be connected to a mail server on a private or local network (`src/mail/mail-host-guard.ts`). Off by default. */
+  allowPrivateMailHosts?: boolean
   /**
    * The bootstrap secret `POST /api/v1/setup` requires alongside the
    * existing zero-Agents guard (issue #227; specs/auth/agents-and-auth.md
@@ -281,6 +283,8 @@ export function loadConfig(
   const mailDomain = errors.requireString(rawEnv, 'HELPTHREAD_MAIL_DOMAIN')
   const supportAddress = errors.requireString(rawEnv, 'HELPTHREAD_SUPPORT_ADDRESS')
 
+  const allowPrivateMailHosts = resolveAllowPrivateMailHosts(rawEnv, errors)
+
   const tokenEncryptionKey = resolveEncryptionKey(rawEnv, errors)
   const publicBaseUrl = resolvePublicBaseUrl(
     overrides.publicBaseUrl ?? rawEnv.PUBLIC_BASE_URL,
@@ -322,6 +326,7 @@ export function loadConfig(
     mailDomain: mailDomain as string,
     supportAddress: supportAddress as string,
     ...(ui.uiBaseUrl !== undefined ? { uiBaseUrl: ui.uiBaseUrl } : {}),
+    ...(allowPrivateMailHosts ? { allowPrivateMailHosts } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   }
 }
@@ -427,6 +432,16 @@ function isLoopbackHost(hostname: string): boolean {
     hostname === '[::1]' ||
     hostname === '::1'
   )
+}
+
+/** `true` / `false` / unset. Anything else is a config error rather than a silent "off", so a typo is caught at boot. */
+function resolveAllowPrivateMailHosts(env: NodeJS.ProcessEnv, errors: ConfigErrors): boolean {
+  const raw = (env.HELPTHREAD_ALLOW_PRIVATE_MAIL_HOSTS ?? '').trim()
+  if (raw === '' || raw === 'false') return false
+  if (raw !== 'true') {
+    errors.add("HELPTHREAD_ALLOW_PRIVATE_MAIL_HOSTS must be 'true' or 'false' when set")
+  }
+  return raw === 'true'
 }
 
 /**

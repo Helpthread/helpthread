@@ -283,6 +283,22 @@ describe('loadConfig — HELPTHREAD_UI_BASE_URL (HT-54, optional; derivable sinc
   })
 })
 
+describe('loadConfig — HELPTHREAD_ALLOW_PRIVATE_MAIL_HOSTS (issue #169, optional)', () => {
+  const load = (value: string) =>
+    loadConfig({ ...validEnv(), HELPTHREAD_ALLOW_PRIVATE_MAIL_HOSTS: value }).allowPrivateMailHosts
+
+  it('is off unless set to exactly true', () => {
+    expect(loadConfig(validEnv()).allowPrivateMailHosts).toBeUndefined()
+    expect(load('')).toBeUndefined()
+    expect(load('false')).toBeUndefined()
+    expect(load('true')).toBe(true)
+  })
+
+  it('rejects any other value at boot, naming the variable', () => {
+    expect(() => load('yes')).toThrow(/HELPTHREAD_ALLOW_PRIVATE_MAIL_HOSTS/)
+  })
+})
+
 describe('loadConfig — HELPTHREAD_SETUP_SECRET (issue #227, optional)', () => {
   it('is absent from AppConfig when unset — "required" and "removable once an Agent exists" would conflict if boot failed without it', () => {
     const config = loadConfig(validEnv())

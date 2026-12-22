@@ -339,6 +339,32 @@ describe('buildApp — end-to-end wiring over PGlite', () => {
     expect(body.error.code).toBe('validation_failed')
   })
 
+  it('wires the private-network guard: connecting to a loopback mail server → 422 naming the reason', async () => {
+    const res = await handler(
+      new Request(`${ORIGIN}/api/v1/inbound/imap/connect`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${API_TOKEN}`,
+          'Content-Type': 'application/json',
+          'X-Helpthread-Agent-Id': await adminAgentId(),
+        },
+        body: JSON.stringify({
+          address: 'support@example.test',
+          imapHost: '127.0.0.1',
+          imapPort: 993,
+          smtpHost: '127.0.0.1',
+          smtpPort: 465,
+          username: 'support@example.test',
+          password: 'app-password',
+        }),
+      }),
+    )
+    expect(res.status).toBe(422)
+    const body = (await res.json()) as { error: { code: string; message: string } }
+    expect(body.error.code).toBe('host_not_allowed')
+    expect(body.error.message).toContain('private or local network')
+  })
+
   it('refuses both IMAP routes on the service Bearer alone — no acting Agent → 401, end to end', async () => {
     for (const path of ['/api/v1/inbound/imap/connect', '/api/v1/inbound/imap/check']) {
       const res = await handler(

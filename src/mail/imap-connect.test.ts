@@ -25,6 +25,7 @@ import {
   type ImapConnectInput,
   type ImapConnectServiceDeps,
 } from './imap-connect.js'
+import { allowAnyMailHost, MailHostRefusedError } from './mail-host-guard.js'
 
 const ENC_KEY = Buffer.alloc(ENCRYPTION_KEY_BYTES, 7)
 
@@ -96,6 +97,7 @@ describe('createImapConnectService', () => {
     overrides: {
       createImapClient?: ImapConnectServiceDeps['createImapClient']
       verifySmtp?: ImapConnectServiceDeps['verifySmtp']
+      resolveMailHost?: ImapConnectServiceDeps['resolveMailHost']
     } = {},
   ): Promise<{ db: Db; deps: ImapConnectServiceDeps }> {
     db = await createPgliteDb()
@@ -108,6 +110,7 @@ describe('createImapConnectService', () => {
       watchStateStore: createImapWatchStateStore(db),
       createImapClient: overrides.createImapClient ?? fakeCreateImapClient().factory,
       verifySmtp: overrides.verifySmtp ?? fakeVerifySmtp().fn,
+      resolveMailHost: overrides.resolveMailHost ?? allowAnyMailHost,
     }
     return { db, deps }
   }
@@ -116,6 +119,57 @@ describe('createImapConnectService', () => {
     const rows = await rawDb.query<{ n: number }>('SELECT count(*)::int AS n FROM mailboxes')
     return rows[0].n
   }
+
+  // --- host guard ------------------------------------------------------------
+
+  /** Refuses `refusedHost`; pins every other host to a public address. */
+  const guardRefusing =
+    (refusedHost: string): ImapConnectServiceDeps['resolveMailHost'] =>
+    async (host) => {
+      if (host === refusedHost) throw new MailHostRefusedError(host)
+      return { host: '8.8.8.8', servername: host }
+    }
+
+  it('checkConnection reports a refused host on its own leg without dialing it, and still checks the other', async () => {
+    const imap = fakeCreateImapClient()
+    const smtp = fakeVerifySmtp()
+    const { deps } = await freshDeps({
+      createImapClient: imap.factory,
+      verifySmtp: smtp.fn,
+      resolveMailHost: guardRefusing(VALID_INPUT.imapHost),
+    })
+
+    const result = await createImapConnectService(deps).checkConnection(VALID_INPUT)
+
+    expect(result.imap).toMatchObject({ ok: false })
+    expect(result.imap.ok ? '' : result.imap.error).toContain('private or local network')
+    expect(result.smtp).toEqual({ ok: true })
+    expect(imap.state.capturedOptions).toHaveLength(0)
+    // The SMTP leg dials the checked address, and verifies the typed name.
+    expect(smtp.calls[0]).toMatchObject({ host: '8.8.8.8', servername: VALID_INPUT.smtpHost })
+  })
+
+  it.each([VALID_INPUT.imapHost, VALID_INPUT.smtpHost])(
+    'connect fails with host_not_allowed and persists nothing when %s is refused',
+    async (refusedHost) => {
+      const { db: rawDb, deps } = await freshDeps({ resolveMailHost: guardRefusing(refusedHost) })
+
+      await expect(createImapConnectService(deps).connect(VALID_INPUT)).rejects.toMatchObject({
+        name: 'ImapConnectError',
+        code: 'host_not_allowed',
+      })
+      expect(await countMailboxes(rawDb)).toBe(0)
+    },
+  )
+
+  it('connect stores the host the operator typed, not the pinned address', async () => {
+    const { deps } = await freshDeps({ resolveMailHost: guardRefusing('nothing') })
+    const mailbox = await createImapConnectService(deps).connect(VALID_INPUT)
+    expect(await deps.configStore.getConfig(mailbox.id)).toMatchObject({
+      imapHost: VALID_INPUT.imapHost,
+      smtpHost: VALID_INPUT.smtpHost,
+    })
+  })
 
   // --- checkConnection -------------------------------------------------------
 

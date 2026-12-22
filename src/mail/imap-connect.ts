@@ -99,6 +99,7 @@ import {
   type MailboxRecord,
   type MailboxStore,
 } from '../store/mailboxes.js'
+import { MailHostRefusedError, type MailHostResolver } from './mail-host-guard.js'
 
 /** Longest a sanitized connection-error message is allowed to be (module doc). */
 const MAX_ERROR_MESSAGE_LENGTH = 500
@@ -130,9 +131,14 @@ export type LegResult = { ok: true } | { ok: false; error: string }
  * transport, and changing an existing inbox's transport is not supported —
  * disconnecting does NOT clear the way, because it leaves `provider` set
  * (`MailboxStore.upsertConnectedMailbox`'s SACRED section, and
- * `MailboxProviderConflictError`'s own doc).
+ * `MailboxProviderConflictError`'s own doc). `host_not_allowed` says a host is
+ * on a private or local network (`./mail-host-guard.ts`); nothing was dialed.
  */
-export type ImapConnectErrorCode = 'imap_failed' | 'smtp_failed' | 'provider_conflict'
+export type ImapConnectErrorCode =
+  | 'imap_failed'
+  | 'smtp_failed'
+  | 'provider_conflict'
+  | 'host_not_allowed'
 
 /**
  * A `connect` failure the API layer (`src/api/imap-connect.ts`) maps to a
@@ -174,6 +180,14 @@ export interface ImapConnectServiceDeps {
    * pass a fake.
    */
   verifySmtp: (options: VerifySmtpConnectionOptions) => Promise<void>
+  /**
+   * Decides where each operator-supplied host may be dialed
+   * (`./mail-host-guard.ts`) — REQUIRED, so no wiring can leave these two
+   * endpoints unguarded by omission. The composition root passes
+   * `resolvePublicMailHost`, or `allowAnyMailHost` when the deployment opted
+   * in to private mail servers.
+   */
+  resolveMailHost: MailHostResolver
 }
 
 /** The connect/check orchestration service. See the module doc for the full contract. */
@@ -228,9 +242,18 @@ function sanitizeConnectionError(err: unknown, password: string): string {
 }
 
 /** One successful IMAP attempt's result — the fields {@link ImapConnectService.connect} needs to seed the baseline cursor. */
-type ImapAttemptResult =
-  | { ok: true; uidValidity: number; uidNext: number }
-  | { ok: false; error: string }
+type ImapAttemptResult = { ok: true; uidValidity: number; uidNext: number } | FailedAttempt
+
+/** A failed leg. `refused` is true when the host guard stopped it before anything was dialed. */
+type FailedAttempt = { ok: false; error: string; refused: boolean }
+
+function failedAttempt(err: unknown, password: string): FailedAttempt {
+  return {
+    ok: false,
+    error: sanitizeConnectionError(err, password),
+    refused: err instanceof MailHostRefusedError,
+  }
+}
 
 /**
  * Attempt the IMAP leg: connect, `SELECT INBOX`, close — in a `finally`, so
@@ -243,13 +266,14 @@ type ImapAttemptResult =
 async function attemptImapConnection(
   input: ImapConnectInput,
   createImapClient: (options: ImapClientOptions) => ImapClient,
+  resolveMailHost: MailHostResolver,
 ): Promise<ImapAttemptResult> {
   let client: ImapClient | undefined
   try {
     // Construction is INSIDE the try so even a constructor throw becomes a
     // sanitized LegResult, never a raw throw carrying connection options.
     client = createImapClient({
-      host: input.imapHost,
+      ...(await resolveMailHost(input.imapHost)),
       port: input.imapPort,
       // The IMAP port alone decides. `input.secure` is a single flag covering
       // two independent legs and is NOT consulted here — see
@@ -262,7 +286,7 @@ async function attemptImapConnection(
     const mailbox = await client.selectInbox()
     return { ok: true, uidValidity: mailbox.uidValidity, uidNext: mailbox.uidNext }
   } catch (err) {
-    return { ok: false, error: sanitizeConnectionError(err, input.password) }
+    return failedAttempt(err, input.password)
   } finally {
     // A close() failure must never override the leg result nor propagate out
     // of this "never throws" attempt — that would break checkConnection's
@@ -280,22 +304,23 @@ async function attemptImapConnection(
 
 /**
  * Attempt the SMTP leg: a handshake-only verify, no message sent. Never
- * throws — a failure becomes a `LegResult`.
+ * throws — a failure becomes a {@link FailedAttempt}.
  */
 async function attemptSmtpVerification(
   input: ImapConnectInput,
   verifySmtp: (options: VerifySmtpConnectionOptions) => Promise<void>,
-): Promise<LegResult> {
+  resolveMailHost: MailHostResolver,
+): Promise<{ ok: true } | FailedAttempt> {
   try {
     await verifySmtp({
-      host: input.smtpHost,
+      ...(await resolveMailHost(input.smtpHost)),
       port: input.smtpPort,
       secure: input.secure ?? true,
       auth: { user: input.username, pass: input.password },
     })
     return { ok: true }
   } catch (err) {
-    return { ok: false, error: sanitizeConnectionError(err, input.password) }
+    return failedAttempt(err, input.password)
   }
 }
 
@@ -309,6 +334,7 @@ export function createImapConnectService(deps: ImapConnectServiceDeps): ImapConn
     watchStateStore,
     createImapClient,
     verifySmtp,
+    resolveMailHost,
   } = deps
 
   return {
@@ -316,19 +342,19 @@ export function createImapConnectService(deps: ImapConnectServiceDeps): ImapConn
       // Both legs are ALWAYS attempted, independently — module doc's "Both
       // legs run to completion, independently" section. Never short-circuit
       // with `&&`: a failing IMAP leg must never hide the SMTP leg's result.
-      const imapAttempt = await attemptImapConnection(input, createImapClient)
-      const smtp = await attemptSmtpVerification(input, verifySmtp)
-      const imap: LegResult = imapAttempt.ok
-        ? { ok: true }
-        : { ok: false, error: imapAttempt.error }
-      return { imap, smtp }
+      const imapAttempt = await attemptImapConnection(input, createImapClient, resolveMailHost)
+      const smtpAttempt = await attemptSmtpVerification(input, verifySmtp, resolveMailHost)
+      const toLeg = (attempt: { ok: true } | FailedAttempt): LegResult =>
+        attempt.ok ? { ok: true } : { ok: false, error: attempt.error }
+      return { imap: toLeg(imapAttempt), smtp: toLeg(smtpAttempt) }
     },
 
     async connect(input) {
       // --- (a) IMAP leg — captures uidValidity/uidNext for the baseline
       // seed below. Aborts immediately on failure (module doc). ---
-      const imapAttempt = await attemptImapConnection(input, createImapClient)
+      const imapAttempt = await attemptImapConnection(input, createImapClient, resolveMailHost)
       if (!imapAttempt.ok) {
+        if (imapAttempt.refused) throw new ImapConnectError('host_not_allowed', imapAttempt.error)
         throw new ImapConnectError(
           'imap_failed',
           `Could not connect to the IMAP server: ${imapAttempt.error}`,
@@ -337,8 +363,9 @@ export function createImapConnectService(deps: ImapConnectServiceDeps): ImapConn
 
       // --- (b) SMTP leg — only reached once the IMAP leg has already
       // proven usable. Aborts immediately on failure. ---
-      const smtpResult = await attemptSmtpVerification(input, verifySmtp)
+      const smtpResult = await attemptSmtpVerification(input, verifySmtp, resolveMailHost)
       if (!smtpResult.ok) {
+        if (smtpResult.refused) throw new ImapConnectError('host_not_allowed', smtpResult.error)
         throw new ImapConnectError(
           'smtp_failed',
           `Could not verify the SMTP connection: ${smtpResult.error}`,
