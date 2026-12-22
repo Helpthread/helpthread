@@ -14,9 +14,9 @@ import { useDrafts } from '../lib/drafts'
 import {
   FOLDER_ICON_PATHS,
   FOLDER_LABELS,
-  FOLDER_ORDER,
   mergeFolderCounts,
   type ServerFolderCounts,
+  shownFolders,
 } from '../lib/folders'
 import { useStarred } from '../lib/starred'
 
@@ -69,7 +69,7 @@ export function DashboardScreen({
           </div>
 
           <div style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column' }}>
-            {FOLDER_ORDER.map((folder) => {
+            {shownFolders(merged).map((folder) => {
               const count = merged[folder]
               return (
                 <div

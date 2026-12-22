@@ -1,6 +1,6 @@
 /**
  * Sidebar/dashboard folder counts — one server-side fetch (open(50) +
- * closed/spam first pages), shared by the shell rail (`FolderNav`) and
+ * closed/spam/review first pages), shared by the shell rail (`FolderNav`) and
  * `/dashboard` so the derivation lives in exactly one place. Unassigned,
  * Mine, and Assigned split client-of-the-server from the single open(50)
  * fetch (assignment folders show up to 50 unpaged, per the fidelity
@@ -15,6 +15,7 @@
 
 import { listConversations } from './api'
 import type { ServerFolderCounts } from './folders'
+import { loadReviewQueue } from './review-queue'
 
 const COUNT_LIMIT = 50
 
@@ -24,10 +25,11 @@ function pageLabel(count: number, hasMore: boolean): string {
 }
 
 export async function loadFolderCounts(selfId: string): Promise<ServerFolderCounts> {
-  const [openPage, closedPage, spamPage] = await Promise.all([
+  const [openPage, closedPage, spamPage, reviewPage] = await Promise.all([
     listConversations({ folder: 'open', limit: COUNT_LIMIT }),
     listConversations({ folder: 'closed', limit: COUNT_LIMIT }),
     listConversations({ folder: 'spam', limit: COUNT_LIMIT }),
+    loadReviewQueue(),
   ])
 
   const unassigned = openPage.conversations.filter((c) => c.assigneeAgentId === null).length
@@ -40,5 +42,6 @@ export async function loadFolderCounts(selfId: string): Promise<ServerFolderCoun
     assigned: assigned > 0 ? String(assigned) : '',
     closed: pageLabel(closedPage.conversations.length, closedPage.nextCursor !== null),
     spam: pageLabel(spamPage.conversations.length, spamPage.nextCursor !== null),
+    review: pageLabel(reviewPage.conversations.length, reviewPage.nextCursor !== null),
   }
 }

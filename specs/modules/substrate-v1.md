@@ -240,7 +240,8 @@ Assistant-authenticated:
 
 Agent-authenticated (the core draft-review UI consumes exactly this — API-first rule):
 - `GET /api/v1/drafts?status=awaiting_review` — cross-conversation review queue,
-  newest first, keyset cursor. **Excludes drafts whose conversation is soft-deleted**
+  newest first, keyset cursor. Each item is a `ThreadView` plus `conversation`, the
+  `ConversationSummary` of the conversation it answers. **Excludes drafts whose conversation is soft-deleted**
   (§4d indistinguishability holds here too; such drafts are unreachable everywhere and
   simply never surface — no resolution event, no discard needed).
 - `POST /api/v1/drafts/{threadId}/approve` — optional `{ bodyText, bodyHtml }` override
@@ -325,6 +326,8 @@ to land in `specs/api/agent-inbox-v1.md` alongside implementation:
 
 ## 10. Changelog
 
+- **2026-12-22**: each item of `GET /api/v1/drafts` gains `conversation` (§6). Without it a
+  caller could list the queue but not tell which conversation a draft belonged to.
 - **2026-07-18**: initial draft, following the module-catalog decision. Names
   and resolves the charter-§4-vs-schema actor-model gap. Revised same day against the
   shipped code: approval-path

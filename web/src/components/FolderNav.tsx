@@ -6,7 +6,7 @@
  * conversation, per the design's anatomy. The active folder is derived from
  * the URL; inside a conversation no folder is active, but the rail remains.
  *
- * Counts: the five API-backed folders arrive as server-fetched props
+ * Counts: the API-backed folders arrive as server-fetched props
  * (`(shell)/layout.tsx`, via `lib/folder-counts.ts`); Starred and Drafts are
  * localStorage-only and merged in here client-side (`mergeFolderCounts`).
  *
@@ -31,9 +31,9 @@ import { useDrafts } from '../lib/drafts'
 import {
   FOLDER_ICON_PATHS,
   FOLDER_LABELS,
-  FOLDER_ORDER,
   mergeFolderCounts,
   type ServerFolderCounts,
+  shownFolders,
 } from '../lib/folders'
 import { resolveInboxSettingsSections } from '../lib/inbox-settings-sections'
 import { useStarred } from '../lib/starred'
@@ -144,7 +144,7 @@ export function FolderNav({
           gap: 2,
         }}
       >
-        {FOLDER_ORDER.map((folder) => (
+        {shownFolders(merged, pathname.replace('/inbox/', '')).map((folder) => (
           <FolderItem
             key={folder}
             icon={<FolderIcon path={FOLDER_ICON_PATHS[folder]} />}

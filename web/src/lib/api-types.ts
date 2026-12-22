@@ -183,6 +183,11 @@ export interface ConversationDetail extends ConversationSummary {
   threads: ThreadView[]
 }
 
+/** `GET /drafts` item: the draft, plus the conversation it answers. */
+export interface DraftQueueItem extends ThreadView {
+  conversation: ConversationSummary
+}
+
 export interface ConversationListResponse {
   conversations: ConversationSummary[]
   nextCursor: string | null

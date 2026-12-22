@@ -989,7 +989,7 @@ function parseAssigneeBody(raw: unknown): string | null | undefined {
   return typeof assigneeAgentId === 'string' ? assigneeAgentId : undefined
 }
 
-function toConversationSummaryJson(row: {
+export function toConversationSummaryJson(row: {
   id: string
   number: number
   subject: string

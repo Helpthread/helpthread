@@ -36,6 +36,7 @@ import {
   putTags,
   setStatus,
 } from './api'
+import { loadReviewQueue } from './review-queue'
 import { SESSION_COOKIE_NAME, verifySessionCookie } from './session'
 
 export interface ActionResult {
@@ -175,12 +176,12 @@ export async function deleteConversationAction(conversationId: string): Promise<
 }
 
 /**
- * One more page of a keyset-paginated folder (Closed/Spam only — the other
- * five folders fetch unpaged). Plain data in, plain data out so the client
+ * One more page of a keyset-paginated folder (Closed, Spam, and Needs review;
+ * the others fetch unpaged). Plain data in, plain data out so the client
  * screen can append it to in-memory state without a route navigation.
  */
 export async function loadOlderAction(
-  folder: Extract<ConversationFolder, 'closed' | 'spam'>,
+  folder: Extract<ConversationFolder, 'closed' | 'spam'> | 'review',
   cursor: string,
 ): Promise<{ conversations: ConversationSummary[]; nextCursor: string | null }> {
   // No ActionResult shape to carry an { ok: false } outcome here — the caller
@@ -190,6 +191,7 @@ export async function loadOlderAction(
   if (!(await hasValidSession())) {
     throw new Error('unauthorized')
   }
+  if (folder === 'review') return loadReviewQueue(cursor)
   const page = await listConversations({ folder, cursor })
   return { conversations: page.conversations, nextCursor: page.nextCursor }
 }

@@ -742,6 +742,12 @@ export interface ConversationStore {
   listConversations(options: ListConversationsOptions): Promise<ConversationSummary[]>
 
   /**
+   * The summaries of the named conversations, in no particular order. An id
+   * that is missing or soft-deleted is left out, never an error.
+   */
+  getConversationSummaries(ids: readonly string[]): Promise<ConversationSummary[]>
+
+  /**
    * Set a conversation's `status` to any {@link ConversationStatus} — the
    * write path behind `PATCH /api/v1/conversations/{id}`
    * (specs/api/agent-inbox-v1.md §4b, v1.1: all four values are settable
@@ -1864,6 +1870,20 @@ export function createConversationStore(db: Db): ConversationStore {
         params,
       )
 
+      return rows.map(toConversationSummary)
+    },
+
+    async getConversationSummaries(ids) {
+      if (ids.length === 0) return []
+      // `c.*`, not a second copy of listConversations' column list: a column
+      // added to the summary there must not be silently missing here.
+      const rows = await db.query<ConversationSummaryRow>(
+        `SELECT c.*, ${THREAD_COUNT_SUBQUERY}, ${LATEST_BODY_TEXT_SUBQUERY}
+         FROM conversations c
+         WHERE c.id IN (${ids.map((_, index) => `$${index + 1}`).join(', ')})
+           AND c.status <> 'deleted'`,
+        [...ids],
+      )
       return rows.map(toConversationSummary)
     },
 

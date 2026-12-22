@@ -23,7 +23,7 @@ import type { EmailSender } from '../providers/index.js'
 import type { AgentRecord } from '../store/agents.js'
 import type { AssistantRecord } from '../store/assistants.js'
 import type { ConversationStore, ListAwaitingDraftsCursor } from '../store/conversations.js'
-import { toThreadViewJson } from './conversations.js'
+import { toConversationSummaryJson, toThreadViewJson } from './conversations.js'
 import { decodeDraftCursor, encodeDraftCursor } from './cursor.js'
 import { apiError, json } from './responses.js'
 import { isUuid } from './uuid.js'
@@ -207,8 +207,21 @@ export async function handleListDrafts(
   const hasNextPage = rows.length > limit
   const page = rows.slice(0, limit)
 
+  // Which conversation each draft answers, so a caller can show the queue
+  // without a request per draft. One deleted since the query above takes its
+  // draft with it, exactly as if the delete had come first.
+  const summaries = await deps.store.getConversationSummaries([
+    ...new Set(page.map((thread) => thread.conversationId)),
+  ])
+  const conversations = new Map(summaries.map((summary) => [summary.id, summary]))
+
   return json(200, {
-    drafts: page.map((thread) => toThreadViewJson(thread)),
+    drafts: page.flatMap((thread) => {
+      const conversation = conversations.get(thread.conversationId)
+      return conversation === undefined
+        ? []
+        : [{ ...toThreadViewJson(thread), conversation: toConversationSummaryJson(conversation) }]
+    }),
     nextCursor:
       hasNextPage && page.length > 0
         ? encodeDraftCursor({
