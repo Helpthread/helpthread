@@ -70,16 +70,19 @@ export async function seedDevData(deps: SeedDevDataDeps): Promise<SeedDevDataRes
   // create grants nothing, and the Permissions screen has no checkboxes to
   // render. One plain row (no OAuth sidecars) makes those surfaces demoable;
   // nothing in the harness sends through it.
-  await db.query(
+  const [mailbox] = await db.query<{ id: string }>(
     `INSERT INTO mailboxes (address, provider, status) VALUES ($1, 'gmail', 'active')
-     ON CONFLICT (address) DO NOTHING`,
+     ON CONFLICT (address) DO UPDATE SET address = EXCLUDED.address
+     RETURNING id`,
     [supportAddress],
   )
+  const mailboxId = mailbox.id
 
   // --- 1. Inbound-only: a customer message with no reply yet. ---------------
   await store.createConversation({
     subject: "Can't log into my account",
     customerEmail: 'mia.chen@example.test',
+    mailboxId,
     firstMessage: {
       direction: 'inbound',
       messageId: '<inbound-1@mia-chen.example.test>',
@@ -94,6 +97,7 @@ export async function seedDevData(deps: SeedDevDataDeps): Promise<SeedDevDataRes
   const threaded = await store.createConversation({
     subject: 'Refund request for order #4821',
     customerEmail: 'devon.brooks@example.test',
+    mailboxId,
     firstMessage: {
       direction: 'inbound',
       messageId: '<inbound-1@devon-brooks.example.test>',
@@ -150,6 +154,7 @@ export async function seedDevData(deps: SeedDevDataDeps): Promise<SeedDevDataRes
   const sentDemo = await store.createConversation({
     subject: 'Question about Pro plan pricing',
     customerEmail: 'priya.natarajan@example.test',
+    mailboxId,
     firstMessage: {
       direction: 'inbound',
       messageId: '<inbound-1@priya-natarajan.example.test>',
@@ -179,6 +184,7 @@ export async function seedDevData(deps: SeedDevDataDeps): Promise<SeedDevDataRes
   const failedDemo = await store.createConversation({
     subject: 'Shipping delay on order #77',
     customerEmail: 'sam.oyelaran@example.test',
+    mailboxId,
     firstMessage: {
       direction: 'inbound',
       messageId: '<inbound-1@sam-oyelaran.example.test>',
@@ -208,6 +214,7 @@ export async function seedDevData(deps: SeedDevDataDeps): Promise<SeedDevDataRes
   const staleDemo = await store.createConversation({
     subject: 'Question about API rate limits',
     customerEmail: 'jordan.kwame@example.test',
+    mailboxId,
     firstMessage: {
       direction: 'inbound',
       messageId: '<inbound-1@jordan-kwame.example.test>',
@@ -260,6 +267,7 @@ export async function seedDevData(deps: SeedDevDataDeps): Promise<SeedDevDataRes
   const closedDemo = await store.createConversation({
     subject: 'Thanks for the help!',
     customerEmail: 'elena.vasquez@example.test',
+    mailboxId,
     firstMessage: {
       direction: 'inbound',
       messageId: '<inbound-1@elena-vasquez.example.test>',
@@ -299,6 +307,7 @@ export async function seedDevData(deps: SeedDevDataDeps): Promise<SeedDevDataRes
   await store.createConversation({
     subject: 'Unexpected charge on my March invoice',
     customerEmail: 'noah.feldman@example.test',
+    mailboxId,
     firstMessage: {
       direction: 'inbound',
       messageId: '<inbound-1@noah-feldman.example.test>',

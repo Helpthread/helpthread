@@ -35,12 +35,19 @@ import {
   sendReplyAction,
   setStatusAction,
 } from '../lib/actions'
-import type { Agent, ConversationDetail, ConversationStatus, ThreadView } from '../lib/api-types'
+import type {
+  Agent,
+  ConversationDetail,
+  ConversationStatus,
+  SavedReply,
+  ThreadView,
+} from '../lib/api-types'
 import { clearDraft, getDraft, writeDraft } from '../lib/drafts'
 import { humanFileSize, messageTime, nameFromEmail, relativeTime, shortDate } from '../lib/format'
 import { useStarred } from '../lib/starred'
 import { Avatar } from './ds/core/Avatar'
 import { Button } from './ds/core/Button'
+import { CommandMenu, type CommandMenuItem } from './ds/core/CommandMenu'
 import { DropdownMenu } from './ds/core/DropdownMenu'
 import { IconButton } from './ds/core/IconButton'
 import { MenuItem } from './ds/core/MenuItem'
@@ -49,7 +56,7 @@ import { TagChip } from './ds/core/TagChip'
 import { TextInput } from './ds/core/TextInput'
 import { MessageBand } from './ds/inbox/MessageBand'
 import { ToolbarBand } from './ds/inbox/ToolbarBand'
-import { SanitizedHtml } from './SanitizedHtml'
+import { SanitizedHtml, sanitizeHtml } from './SanitizedHtml'
 import { useShortcutsOverlay } from './ShortcutsProvider'
 import { useToast } from './Toaster'
 
@@ -61,7 +68,7 @@ const DRAFT_SAVE_DEBOUNCE_MS = 300
 /** Reply-mode formatting is honestly reported only when the Agent actually
  *  used the toolbar — checked by tag presence, not by diffing markup. */
 function hasRichFormatting(el: HTMLElement): boolean {
-  return el.querySelector('b, i, ul, a') !== null
+  return el.querySelector('b, strong, i, em, ul, ol, a') !== null
 }
 
 /** contenteditable's `innerText` reports a trailing newline for the last
@@ -444,6 +451,26 @@ function LinkIcon() {
   )
 }
 
+function SavedReplyIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5Z" />
+      <line x1="9" y1="10" x2="17" y2="10" />
+      <line x1="9" y1="14" x2="14" y2="14" />
+    </svg>
+  )
+}
+
 function CloseIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
@@ -625,6 +652,7 @@ export function ConversationScreen({
   position,
   previousConversations,
   agents,
+  savedReplies,
   selfId,
 }: {
   conversation: ConversationDetail
@@ -632,6 +660,8 @@ export function ConversationScreen({
   previousConversations: PreviousConversationSummary[]
   /** The Agent roster (`listAgents()`, HT-54) — every ACTIVE Agent may appear in the assignee menu. */
   agents: Agent[]
+  /** This conversation's mailbox's saved replies; empty hides the picker. */
+  savedReplies: SavedReply[]
   /** The viewing Agent's own id (`getMe()`) — resolves "Assign to me". */
   selfId: string
 }) {
@@ -679,6 +709,9 @@ export function ConversationScreen({
   const [assigneeMenuOpen, setAssigneeMenuOpen] = useState(false)
   const [statusMenuOpen, setStatusMenuOpen] = useState(false)
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
+  const [savedRepliesOpen, setSavedRepliesOpen] = useState(false)
+  // Where the caret was when the picker opened; its search box takes focus.
+  const savedReplyRange = useRef<Range | null>(null)
   const [following, setFollowing] = useState(false)
   const [previousConversationsOpen, setPreviousConversationsOpen] = useState(true)
 
@@ -782,6 +815,42 @@ export function ConversationScreen({
     if (url === null || url.trim().length === 0) return
     replyBodyRef.current?.focus()
     document.execCommand('createLink', false, url.trim())
+    onReplyBodyInput()
+  }
+
+  function toggleSavedReplies(): void {
+    const selection = window.getSelection()
+    const range = selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0) : null
+    savedReplyRange.current =
+      range !== null && replyBodyRef.current?.contains(range.commonAncestorContainer)
+        ? range.cloneRange()
+        : null
+    setSavedRepliesOpen((open) => !open)
+  }
+
+  function insertSavedReply(savedReply: SavedReply): void {
+    setSavedRepliesOpen(false)
+    const el = replyBodyRef.current
+    if (el === null) return
+    el.focus()
+    let range = savedReplyRange.current
+    if (range === null) {
+      range = document.createRange()
+      range.selectNodeContents(el)
+      range.collapse(false)
+    }
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    // Plain text also goes in as (escaped) HTML: `insertText` turns a blank line
+    // into empty blocks, which read back, and send, as two blank lines.
+    const escaped = document.createElement('div')
+    escaped.textContent = savedReply.bodyText
+    document.execCommand(
+      'insertHTML',
+      false,
+      savedReply.bodyHtml !== null ? sanitizeHtml(savedReply.bodyHtml) : escaped.innerHTML,
+    )
     onReplyBodyInput()
   }
 
@@ -917,12 +986,14 @@ export function ConversationScreen({
         assigneeMenuOpen ||
         statusMenuOpen ||
         moreMenuOpen ||
+        savedRepliesOpen ||
         openMessageMenuId !== null
       ) {
         setTagsMenuOpen(false)
         setAssigneeMenuOpen(false)
         setStatusMenuOpen(false)
         setMoreMenuOpen(false)
+        setSavedRepliesOpen(false)
         setOpenMessageMenuId(null)
         return
       }
@@ -1061,6 +1132,10 @@ export function ConversationScreen({
   }
 
   const customerName = nameFromEmail(conversation.customerEmail)
+  const savedReplyItems: CommandMenuItem[] = savedReplies.map((r) => ({
+    label: r.name,
+    snippet: r.bodyText,
+  }))
   const starred = isStarred(conversation.id)
 
   // Assignee display/menu (HT-54): "Me" wins the label when the assignee IS
@@ -1493,6 +1568,48 @@ export function ConversationScreen({
                   >
                     <LinkIcon />
                   </button>
+                  {savedReplies.length > 0 && (
+                    <div style={{ position: 'relative' }}>
+                      <button
+                        type="button"
+                        title="Saved replies"
+                        aria-expanded={savedRepliesOpen}
+                        // Keep the caret in the editor so the reply lands there.
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={toggleSavedReplies}
+                        style={FORMAT_BUTTON_STYLE}
+                        onMouseEnter={onFormatButtonHover}
+                        onMouseLeave={onFormatButtonUnhover}
+                      >
+                        <SavedReplyIcon />
+                      </button>
+                      {savedRepliesOpen && (
+                        <>
+                          <button
+                            type="button"
+                            aria-label="Close saved replies"
+                            onClick={() => setSavedRepliesOpen(false)}
+                            style={{
+                              position: 'fixed',
+                              inset: 0,
+                              zIndex: 39,
+                              border: 'none',
+                              background: 'none',
+                            }}
+                          />
+                          <div style={{ position: 'absolute', left: 0, top: 30, zIndex: 40 }}>
+                            <CommandMenu
+                              items={savedReplyItems}
+                              onPick={(item) => {
+                                const picked = savedReplies[savedReplyItems.indexOf(item)]
+                                if (picked !== undefined) insertSavedReply(picked)
+                              }}
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
                   <span style={{ flex: 1 }} />
                   <span style={{ fontSize: 11, color: 'var(--ht-ink-dim)' }}>
                     Formatting is sent as HTML alongside plain text

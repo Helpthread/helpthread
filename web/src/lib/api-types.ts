@@ -19,6 +19,8 @@ export interface ConversationSummary {
   tags: string[]
   /** HT-54 breaking change (spec §3.3, §10): a real Agent id, or `null` (unassigned) — was `'me' | null`. */
   assigneeAgentId: string | null
+  /** The mailbox this conversation arrived in, or `null` when none was recorded. */
+  mailboxId: string | null
   createdAt: string
   updatedAt: string
 }

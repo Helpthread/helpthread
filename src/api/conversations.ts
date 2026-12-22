@@ -99,6 +99,8 @@ interface ConversationSummaryJson {
   assigneeAgentId: string | null
   /** A timed `pending`, ISO-8601, or `null` (HT-77) — always `null` for every non-`pending` status; see `ConversationStore.setConversationStatus`'s doc comment. */
   snoozedUntil: string | null
+  /** The mailbox this conversation arrived in, or `null` when none was recorded. */
+  mailboxId: string | null
   createdAt: string
   updatedAt: string
 }
@@ -264,6 +266,7 @@ export async function handleGetConversation(
     assigneeAgentId: conversation.assigneeAgentId,
     snoozedUntil:
       conversation.snoozedUntil === null ? null : conversation.snoozedUntil.toISOString(),
+    mailboxId: conversation.mailboxId,
     createdAt: conversation.createdAt.toISOString(),
     updatedAt: conversation.updatedAt.toISOString(),
     threads: conversation.threads.map((thread) =>
@@ -1000,6 +1003,7 @@ function toConversationSummaryJson(row: {
   tags: string[]
   assigneeAgentId: string | null
   snoozedUntil: Date | null
+  mailboxId: string | null
   createdAt: Date
   updatedAt: Date
 }): ConversationSummaryJson {
@@ -1014,6 +1018,7 @@ function toConversationSummaryJson(row: {
     tags: row.tags,
     assigneeAgentId: row.assigneeAgentId,
     snoozedUntil: row.snoozedUntil === null ? null : row.snoozedUntil.toISOString(),
+    mailboxId: row.mailboxId,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }

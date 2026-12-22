@@ -45,6 +45,7 @@ interface ConversationSummary {
   preview: string            // v1.1: latest bodyText excerpt, '' when none (derivation below)
   snoozedUntil: string | null  // v1.1 : ISO-8601, a timed `pending`; always null for
                                 // every other status — see §4b's snooze amendment
+  mailboxId: string | null   // v1.1: the mailbox it arrived in; null when none was recorded
   createdAt: string          // ISO-8601
   updatedAt: string          // ISO-8601 — last activity; the inbox sort key
 }
@@ -136,8 +137,8 @@ ROW itself in `threads` regardless of status — only the summary-level derivati
 it.
 
 Ids are **UUID strings**, verbatim as the store generates them. There is no `customer`
-entity in v1 (a conversation carries a `customerEmail` string) and no mailbox. Each is added
-when a real need appears, not preemptively.
+entity in v1 (a conversation carries a `customerEmail` string); one is added when a real need
+appears, not preemptively. A mailbox appears only as `mailboxId`.
 
 ## 3. Conventions (apply to every endpoint, reads and writes)
 
@@ -540,6 +541,9 @@ open to every Agent so the picker works regardless of who authored the library.
   - **Send & close (§4a).** `POST .../replies` gains the optional `thenSetStatus: 'closed' |
     'pending'`, applied transactionally alongside the reply's persist, never touching mail
     content, envelope, or threading.
+- **v1.1 (2026-12-22).** `ConversationSummary` (and so `ConversationDetail`) gains
+  `mailboxId` (§2). The reply composer needs it to list the right mailbox's saved replies
+  (§4h).
 - **v1.1.** Wire-contract amendments from specs/modules/substrate-v1.md §7 (drafts kept in
   `threads` rather than a separate table): `ThreadView` gains `authorKind` and `draftStatus`
   (§2); the `deliveryStatus` invariant widens (outbound stays `null` while a draft is
