@@ -155,11 +155,16 @@ export async function handleGetModuleSetup(
   })
 }
 
-/** States that need no hosting connection: running, or finished one way or another. */
+/**
+ * States the hosting connection may change in: running, finished, or being
+ * cleaned up. Clean-up looks up the current connection itself, and one stuck on
+ * an expired token can only finish once that token is replaced.
+ */
 const SETTLED_STATES: ReadonlySet<ModuleInstallState> = new Set([
   'active',
   'build_failed',
   'verification_failed',
+  'cleanup_pending',
   'cleanup_required',
   'abandoned',
 ])
@@ -172,7 +177,7 @@ async function refuseWhileInstalling(deps: ModulesApiDeps): Promise<Response | n
     : apiError(
         409,
         'install_in_progress',
-        'A module is being installed or removed. Wait for it to finish, or remove it, first.',
+        'A module is being installed. Wait for it to finish, or cancel it, first.',
       )
 }
 

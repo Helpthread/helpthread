@@ -663,6 +663,8 @@ export function createVercelDeployProvider(config: VercelAdapterConfig): DeployP
           'POST',
           `/v10/projects/${encodeURIComponent(input.projectId)}/env`,
           {
+            // Overwrite, so a retry can set again what a failed attempt already set.
+            searchParams: { upsert: 'true' },
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               key: v.key,
