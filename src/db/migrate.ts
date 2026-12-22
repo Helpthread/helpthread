@@ -2217,6 +2217,17 @@ CREATE INDEX IF NOT EXISTS conversations_customer_email_normalized_idx
 `
 
 /**
+ * Migration 050 — `assistants.can_triage`: the one capability an admin may add
+ * to an Assistant's default set (specs/modules/substrate-v1.md §3). Off for
+ * every existing and new Assistant until an admin turns it on.
+ *
+ * The id skips ahead because work in progress elsewhere holds the ids between.
+ */
+const MIGRATION_050_ASSISTANT_CAN_TRIAGE = `
+ALTER TABLE assistants ADD COLUMN can_triage boolean NOT NULL DEFAULT false;
+`
+
+/**
  * Every migration, in the order they must apply. `id` is the sole ordering
  * key (ascending) — array position is not relied upon, so re-sorting this
  * array by accident is harmless. Exported (read-only) so
@@ -2395,6 +2406,11 @@ export const MIGRATIONS: readonly Migration[] = [
     id: 34,
     name: 'customer_email_lookup',
     sql: MIGRATION_034_CUSTOMER_EMAIL_LOOKUP,
+  },
+  {
+    id: 50,
+    name: 'assistant_can_triage',
+    sql: MIGRATION_050_ASSISTANT_CAN_TRIAGE,
   },
 ]
 

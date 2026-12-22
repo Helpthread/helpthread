@@ -212,6 +212,32 @@ describe('Assistants admin API (HT-70)', () => {
       expect(body.assistant.status).toBe('disabled')
     })
 
+    it('canTriage is off unless asked for, can be set on create or later, and must be a boolean', async () => {
+      const { api, agentStore } = await freshApi()
+      const admin = await createActiveAgent(agentStore)
+      const send = async (method: string, path: string, body: unknown) => {
+        const res = await api(req(method, path, { agentId: admin.id, body }))
+        const { assistant } = (await res.json()) as {
+          assistant?: { id: string; canTriage: boolean }
+        }
+        return { status: res.status, assistant }
+      }
+      const base = { name: 'Bot', module: 'm' }
+
+      const plain = await send('POST', '/api/v1/assistants', base)
+      expect(plain.assistant?.canTriage).toBe(false)
+      const granted = await send('POST', '/api/v1/assistants', { ...base, canTriage: true })
+      expect(granted.assistant?.canTriage).toBe(true)
+      expect((await send('POST', '/api/v1/assistants', { ...base, canTriage: 'yes' })).status).toBe(
+        400,
+      )
+
+      const path = `/api/v1/assistants/${plain.assistant?.id}`
+      expect((await send('PATCH', path, { canTriage: true })).assistant?.canTriage).toBe(true)
+      expect((await send('PATCH', path, { canTriage: null })).status).toBe(400)
+      expect((await send('PATCH', path, { name: 'Renamed' })).assistant?.canTriage).toBe(true)
+    })
+
     it('404s for an unknown id', async () => {
       const { api, agentStore } = await freshApi()
       const admin = await createActiveAgent(agentStore)

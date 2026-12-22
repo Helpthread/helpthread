@@ -152,8 +152,8 @@ const MIN_API_TOKEN_LENGTH = 16
 /**
  * The Assistant capability gate (HT-70; specs/plugins/substrate-v1.md §3):
  * "an assistant may read conversations/threads, create drafts, and create
- * notes. It may not send, approve, change status/tags/assignee, touch
- * admin surfaces, or read soft-deleted conversations." Enforced at ONE
+ * notes. It may not send, approve, change the assignee, touch admin
+ * surfaces, or read soft-deleted conversations." Enforced at ONE
  * point (spec §1's additive-forward rule: "a future scopes system swaps in
  * behind the same gate") — a `RouteMatch['kind']` not in this set is
  * refused for an Assistant caller, checked once right after routing,
@@ -165,6 +165,12 @@ const ASSISTANT_ALLOWED_ROUTE_KINDS: ReadonlySet<RouteMatch['kind']> = new Set([
   'conversation-item',
   'conversation-note',
   'conversation-draft-create',
+])
+
+/** What an admin's `canTriage` grant adds to the set above: tags and status, nothing else. */
+const ASSISTANT_TRIAGE_ROUTE_KINDS: ReadonlySet<RouteMatch['kind']> = new Set([
+  'conversation-patch',
+  'conversation-tags',
 ])
 
 /**
@@ -511,7 +517,8 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
         caller.kind === 'assistant' &&
         route.kind !== 'not-found' &&
         route.kind !== 'method-not-allowed' &&
-        !ASSISTANT_ALLOWED_ROUTE_KINDS.has(route.kind)
+        !ASSISTANT_ALLOWED_ROUTE_KINDS.has(route.kind) &&
+        !(caller.assistant.canTriage && ASSISTANT_TRIAGE_ROUTE_KINDS.has(route.kind))
       ) {
         return apiError(
           403,
