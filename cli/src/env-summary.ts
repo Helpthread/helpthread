@@ -42,5 +42,12 @@ export function renderEnvSummary(config: ModuleConfigV1): string {
     for (const v of engineManaged) lines.push(renderVar(v))
   }
 
+  if (config.canTriage) {
+    lines.push('')
+    lines.push(
+      "This module changes tags and status. Create its Assistant with 'canTriage': true, or those changes will be refused.",
+    )
+  }
+
   return lines.join('\n')
 }

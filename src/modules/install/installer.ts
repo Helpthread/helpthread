@@ -168,6 +168,8 @@ export interface ModuleInstallJob {
    * {@link stepCheckConfigDrift}).
    */
   operatorEnvVars: Record<string, string>
+  /** `true` when the admin agreed to let this module change tags and status. A module that declares it needs that is refused without it. */
+  allowTriage?: boolean
   /**
    * `true` when this job represents re-processing an install that has
    * already reached `'active'` at least once (a config/version refresh),
@@ -619,6 +621,7 @@ export type InstallFailureReasonCode =
   | 'artifact_extraction_failed'
   | 'unsupported_engine_managed_var'
   | 'missing_required_operator_var'
+  | 'triage_not_allowed'
   | 'artifact_config_upload_failed'
   | 'deployment_creation_failed'
   | 'build_failed_remote'
@@ -1059,6 +1062,10 @@ async function stepArtifactUploaded(
     }
   }
 
+  if (moduleConfig.canTriage && job.allowTriage !== true) {
+    return { retry: await failInstall(deps, install, 'build_failed', 'triage_not_allowed') }
+  }
+
   const credentials = await loadIssuedCredentials(deps.installs, install.id, deps.encryptionKey)
 
   const engineManagedValues: Record<string, string> = {
@@ -1107,6 +1114,10 @@ async function stepArtifactUploaded(
   if ('stop' in preUploadRenewal) return { retry: preUploadRenewal.stop }
 
   try {
+    // Granted only now, once the verified artifact itself has asked for it.
+    if (moduleConfig.canTriage) {
+      await deps.assistants.patch(credentials.assistantId, { canTriage: true })
+    }
     await provider.setEnvVars({ teamId, projectId: remoteProjectId, vars })
     const uploadResult = await provider.uploadArtifact({
       teamId,

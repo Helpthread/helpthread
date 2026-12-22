@@ -367,6 +367,55 @@ describe('createModuleInstallHandler', () => {
     expect(vars.find((v) => v.key === ENV_WEBHOOK_SECRET)?.sensitive).toBe(true)
   })
 
+  it.each([
+    { allowTriage: true, state: 'active', canTriage: true, status: 'active' },
+    { allowTriage: undefined, state: 'build_failed', canTriage: false, status: 'disabled' },
+  ])('a module that needs canTriage: allowTriage $allowTriage ends $state', async (expected) => {
+    const fixtures = await freshFixtures()
+    const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
+    const { provider, setEnvVarsCalls } = createFakeDeployProvider()
+    const deps = baseDeps(fixtures, provider, {
+      challenge: { send: correctChallengeSend(fixtures.installs, install.id) },
+      extractArtifact: async () => ({
+        files: [{ path: 'index.js', data: new Uint8Array([1, 2, 3]) }],
+        moduleConfig: { ...moduleConfig(), canTriage: true },
+      }),
+    })
+
+    await createModuleInstallHandler(deps)(
+      makeMessage({
+        installId: install.id,
+        operatorEnvVars: { THIRD_PARTY_KEY: 'operator-value' },
+        allowTriage: expected.allowTriage,
+      }),
+    )
+
+    expect((await fixtures.installs.get(install.id))?.state).toBe(expected.state)
+    const [assistant] = await fixtures.assistants.list()
+    expect(assistant.canTriage).toBe(expected.canTriage)
+    expect(assistant.status).toBe(expected.status)
+    expect(setEnvVarsCalls).toHaveLength(expected.state === 'active' ? 1 : 0)
+  })
+
+  it('a module that does not ask for canTriage never gets it, even when the admin allowed it', async () => {
+    const fixtures = await freshFixtures()
+    const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
+    const { provider } = createFakeDeployProvider()
+    const deps = baseDeps(fixtures, provider, {
+      challenge: { send: correctChallengeSend(fixtures.installs, install.id) },
+    })
+
+    await createModuleInstallHandler(deps)(
+      makeMessage({
+        installId: install.id,
+        operatorEnvVars: { THIRD_PARTY_KEY: 'operator-value' },
+        allowTriage: true,
+      }),
+    )
+
+    expect((await fixtures.assistants.list())[0].canTriage).toBe(false)
+  })
+
   it('a stale fence token loses — the worker stops instead of overwriting a newer transition, and never touches assistants', async () => {
     const fixtures = await freshFixtures()
     const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))

@@ -181,3 +181,14 @@ describe('parseModuleConfig: validation failures', () => {
     )
   })
 })
+
+describe('parseModuleConfig: canTriage', () => {
+  const parse = (extra: object) =>
+    parseModuleConfig(JSON.stringify({ schemaVersion: 1, module: 'm', env: [], ...extra }))
+
+  it('is optional, and must be a boolean', () => {
+    expect(parse({}).canTriage).toBeUndefined()
+    expect(parse({ canTriage: true }).canTriage).toBe(true)
+    expect(() => parse({ canTriage: 'true' })).toThrow(ModuleConfigParseError)
+  })
+})

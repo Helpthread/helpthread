@@ -52,9 +52,12 @@ export interface ModuleConfigV1 {
   /** The module's catalog slug, e.g. `draft-assistant`. Should match the release manifest's `module` field, but this validator does not cross-check that — callers who have both should. */
   module: string
   env: ModuleConfigEnvVar[]
+  /** Whether the module needs its Assistant to be allowed to change tags and status. Absent means no. */
+  canTriage?: boolean
 }
 
-const CONFIG_TOP_LEVEL_KEYS = new Set(['schemaVersion', 'module', 'env'])
+const CONFIG_REQUIRED_KEYS = new Set(['schemaVersion', 'module', 'env'])
+const CONFIG_TOP_LEVEL_KEYS = new Set([...CONFIG_REQUIRED_KEYS, 'canTriage'])
 const ENV_VAR_KEYS = new Set(['name', 'required', 'sensitive', 'owner', 'description'])
 
 /** Thrown by {@link parseModuleConfig} — the message names the exact field and problem, same spirit as `ManifestParseError`. */
@@ -145,7 +148,7 @@ export function parseModuleConfig(json: string): ModuleConfigV1 {
       fail(`module.config.json has an unknown field: '${key}'`)
     }
   }
-  for (const key of CONFIG_TOP_LEVEL_KEYS) {
+  for (const key of CONFIG_REQUIRED_KEYS) {
     if (!(key in obj)) {
       fail(`module.config.json is missing required field: '${key}'`)
     }
@@ -173,5 +176,11 @@ export function parseModuleConfig(json: string): ModuleConfigV1 {
     seenNames.add(entry.name)
   }
 
-  return { schemaVersion: MODULE_CONFIG_SCHEMA_VERSION, module: moduleSlug, env }
+  const config: ModuleConfigV1 = {
+    schemaVersion: MODULE_CONFIG_SCHEMA_VERSION,
+    module: moduleSlug,
+    env,
+  }
+  if ('canTriage' in obj) config.canTriage = requireBoolean(obj.canTriage, 'canTriage')
+  return config
 }

@@ -38,6 +38,15 @@ and only these names exist:
 
 An install fails if a module declares any other `engine-managed` name.
 
+## Changing tags and status
+
+A module's Assistant can read conversations, propose drafts and leave notes. If
+yours also needs to change tags or status, add `"canTriage": true` next to
+`env`. The installer then turns on
+[that permission](./assistants-and-drafts.md#letting-an-assistant-change-tags-and-status)
+if the admin agreed to it, and refuses the install if they didn't. Never ask the
+operator for the deployment's service token instead.
+
 ## Address
 
 The module must handle webhooks at `POST /api/hook`. Helpthread registers that
