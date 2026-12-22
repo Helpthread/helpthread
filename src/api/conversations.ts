@@ -127,7 +127,7 @@ interface ConversationListResponseJson {
  */
 export async function handleListConversations(
   request: Request,
-  deps: { store: ConversationStore },
+  deps: { store: ConversationStore; visibleToAgentId?: string },
 ): Promise<Response> {
   const url = new URL(request.url)
 
@@ -168,7 +168,12 @@ export async function handleListConversations(
   // Fetch one extra row: if it comes back, there IS a next page, and its
   // presence is detected by count alone — its own data is discarded (spec
   // §3a's over-fetch-by-one pagination-detection trick).
-  const rows = await deps.store.listConversations({ folder, limit: limit + 1, cursor })
+  const rows = await deps.store.listConversations({
+    folder,
+    limit: limit + 1,
+    cursor,
+    visibleToAgentId: deps.visibleToAgentId,
+  })
   const hasNextPage = rows.length > limit
   const page = rows.slice(0, limit)
 

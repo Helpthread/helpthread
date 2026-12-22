@@ -37,7 +37,7 @@ import type { BlobStore, EmailSender } from '../providers/index.js'
 import type { AssistantRecord } from '../store/assistants.js'
 import type { ThreadAttachmentStore } from '../store/attachments.js'
 import type { ConversationStore } from '../store/conversations.js'
-import { resolveActingAgent } from './acting-agent.js'
+import { ACTING_AGENT_HEADER, resolveActingAgent } from './acting-agent.js'
 import {
   type AgentsApiDeps,
   type AgentsHandlerDeps,
@@ -119,6 +119,7 @@ import {
   handlePatchSavedReply,
   type SavedRepliesApiDeps,
 } from './saved-replies.js'
+import { isUuid } from './uuid.js'
 import {
   handleAuthenticationOptions,
   handleDeleteCredential,
@@ -165,6 +166,26 @@ const ASSISTANT_ALLOWED_ROUTE_KINDS: ReadonlySet<RouteMatch['kind']> = new Set([
   'conversation-item',
   'conversation-note',
   'conversation-draft-create',
+])
+
+/**
+ * The routes an Agent's mailbox grants apply to
+ * (specs/auth/agents-and-auth.md §3.4): everything that reads or acts on a
+ * conversation from the Agent surface. A new conversation or draft route
+ * belongs here.
+ */
+const MAILBOX_SCOPED_ROUTE_KINDS: ReadonlySet<RouteMatch['kind']> = new Set([
+  'conversations-list',
+  'conversation-item',
+  'conversation-patch',
+  'conversation-delete',
+  'conversation-note',
+  'conversation-tags',
+  'conversation-assignee',
+  'conversation-reply',
+  'drafts-list',
+  'draft-approve',
+  'draft-discard',
 ])
 
 /**
@@ -520,6 +541,44 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
         )
       }
 
+      // Per-Agent mailbox access (specs/auth/agents-and-auth.md §3.4), checked
+      // once here so no conversation handler can forget it. A request that
+      // names an Agent acts with that Agent's access: an unknown or disabled
+      // one is refused rather than falling back to the service token's full
+      // access. A request naming no Agent is the deployment itself (an
+      // integration), which the token already trusts with the whole inbox.
+      let visibleToAgentId: string | undefined
+      if (
+        caller.kind === 'service' &&
+        MAILBOX_SCOPED_ROUTE_KINDS.has(route.kind) &&
+        request.headers.has(ACTING_AGENT_HEADER)
+      ) {
+        const agent = await resolveActingAgent(request, deps.agents.store)
+        if (agent === null) {
+          return apiError(401, 'unauthorized', 'Missing or invalid Agent identity.')
+        }
+        if (agent.role !== 'admin') {
+          visibleToAgentId = agent.id
+          // The two list routes filter in their own query instead.
+          if ('id' in route && isUuid(route.id)) {
+            const isDraft = route.kind === 'draft-approve' || route.kind === 'draft-discard'
+            const allowed = await deps.store.agentCanAccess(
+              agent.id,
+              isDraft ? { threadId: route.id } : { conversationId: route.id },
+            )
+            // The same 404 each handler gives an unknown id: "you can't see
+            // it" must not read differently from "it doesn't exist".
+            if (!allowed) {
+              return apiError(
+                404,
+                'not_found',
+                isDraft ? 'No draft with that id.' : 'No conversation with that id.',
+              )
+            }
+          }
+        }
+      }
+
       switch (route.kind) {
         case 'not-found':
           return apiError(404, 'not_found', 'No such route.')
@@ -598,7 +657,7 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
         }
 
         case 'conversations-list':
-          return await handleListConversations(request, { store: deps.store })
+          return await handleListConversations(request, { store: deps.store, visibleToAgentId })
 
         case 'conversation-item':
           return await handleGetConversation(route.id, {
@@ -1003,7 +1062,7 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
         }
 
         case 'drafts-list':
-          return await handleListDrafts(request, { store: deps.store })
+          return await handleListDrafts(request, { store: deps.store, visibleToAgentId })
 
         case 'draft-approve':
           return await handleApproveDraft(

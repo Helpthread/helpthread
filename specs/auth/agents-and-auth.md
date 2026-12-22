@@ -142,13 +142,12 @@ ALTER TABLE conversations DROP COLUMN assignee;
 precedent `inbound_deliveries.thread_id`. This is **one of two breaking changes** (§10),
 coordinated backend+UI in a single deploy, exactly as `agent-inbox-v1.md` §4f anticipated.
 
-### 3.4 Per-Agent mailbox scoping — **grants managed now, enforcement deferred** (§12.4)
+### 3.4 Per-Agent mailbox scoping (§12.4)
 
 Helpthread scopes each Agent to specific mailboxes and already carries `mailbox_id`
 throughout. **Superseding the original schema-only scope (maintainer decision,
 2026-07-18)**: the grants are real, managed data — auto-granted at Agent creation, read and
-written through the §6 endpoints and the per-Agent Permissions screen (§7). What remains
-deferred is *enforcement of conversation visibility*.
+written through the §6 endpoints and the per-Agent Permissions screen (§7).
 
 ```sql
 CREATE TABLE agent_mailbox_access (   agent_id    uuid NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
@@ -168,10 +167,20 @@ CREATE TABLE agent_mailbox_access (   agent_id    uuid NOT NULL REFERENCES agent
   is born locked out of the deployment's only inbox, and rows on an admin are harmless
   bookkeeping that becomes meaningful if they are ever demoted.
 - Grants are managed via the §6 endpoints and the per-Agent Permissions screen (§7).
-- **Enforcement of conversation visibility is deferred to the multi-mailbox increment**:
-  `conversations` carries no `mailbox_id` today, so there is nothing to filter by. When
-  conversations gain one, reads filter by the acting Agent's grants (admins unfiltered).
-  Until then the grants are real, managed data the enforcement increment consults on arrival.
+
+**Enforcement.** Every conversation and draft endpoint of `agent-inbox-v1.md`, reads and
+writes alike, applies the acting Agent's grants. Lists omit what the Agent cannot see; an id
+they cannot see answers the same `404` as one that does not exist. The check is one gate in
+front of the handlers (`src/api/index.ts`), not one per handler.
+
+- **A conversation with no `mailbox_id` is visible to every Agent** (`INFERRED`). That is mail
+  from before migration 029, or a conversation started with no mailbox on record. No grant can
+  name it, so hiding it would leave an admin no way to share it.
+- **The deployment's first mailbox is granted to every existing Agent when it is connected**
+  (`INFERRED`). Agents added before any mailbox existed were auto-granted nothing. Later
+  mailboxes are granted to nobody automatically: an admin chooses on the Permissions screen.
+- **Not covered:** saved replies, which any active Agent can still list for any mailbox, and
+  assignment, which can still name an Agent who has no access to that mailbox.
 
 ## 4. The auth-provider seam
 
@@ -396,15 +405,11 @@ the request's session, so this is a **real refactor, not a free carry-over**: `r
 the header on calls that need it. Per-endpoint rule, pinned so neither side guesses:
 
 - **Header required** on every `/agents/*` op, `/auth/me`, and `PUT
-  /conversations/{id}/assignee` — the one existing inbox op that now records an Agent.
-- **Other existing inbox endpoints stay service-bearer-only this increment** — requiring the
-  header there would be a third breaking change §10 doesn't make, and they neither record nor
-  authorize by Agent yet. Each future increment that adds Agent authorship to an inbox op
-  moves that op into the header-required set. *Consequence, stated honestly: until then, a
-  `disabled` Agent holding a still-valid cookie can read and act on conversations for up to
-  the cookie lifetime. The bound on them is `/auth/me` — which the UI consults and which 401s
-  a disabled Agent — plus session expiry. The admin surface and assignee are bounded
-  immediately.*
+  /conversations/{id}/assignee`.
+- **Header honored on every other conversation and draft endpoint.** Present, it applies that
+  Agent's mailbox access (§3.4), and an unknown or `disabled` Agent is `401`. Absent, the call
+  acts as the deployment with the service token's full access, so an integration that has no
+  Agent keeps working. The web app always sends it.
 - **Header forbidden/ignored** on the pre-session bootstrap endpoints — `/setup`,
   `/auth/verify`, `/auth/invite/accept`, and `GET /auth/providers`.
 - **Absent where required → engine returns `401`.**
@@ -512,8 +517,6 @@ Everything else is additive — new tables, new endpoints, new screens.
   (decided 2026-07-18), but not built in this increment. It lands later as a second **core**
   auth provider on the §4 seam, wired in `root.ts` alongside `PasswordAuthProvider`.
 - **No entitlement/licensing machinery** — separate marketplace infrastructure.
-- **No enforcement of per-Agent mailbox scoping** (§3.4) — grants are managed, visibility
-  filtering is deferred.
 - **No teams/groups, granular permissions, or per-mailbox roles** — out of scope for a
   two-role v1.
 - **No per-Agent API tokens / public multi-Agent API** — the acting-Agent assertion (§8) is
@@ -539,6 +542,11 @@ Everything else is additive — new tables, new endpoints, new screens.
    later.)*
 
 ## Changelog
+
+- **2026-12-22**: **Mailbox grants are enforced** (§3.4, §8). Conversations have carried
+  `mailbox_id` since migration 029, which is what §3.4 was waiting for. The acting-Agent header
+  is now honored on every conversation and draft endpoint, which also ends a disabled Agent's
+  access to conversations at once instead of when their cookie expires.
 
 - **2026-09-22** (issue #227): **`/setup` bootstrap secret.** `HELPTHREAD_SETUP_SECRET`
   (§6, §9) closes the "first visitor to a public `/setup` URL becomes the permanent admin"

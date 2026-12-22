@@ -309,6 +309,24 @@ describe('createMailboxStore', () => {
   // --- upsertConnectedMailbox (HT-40, gmail-connect.md §4-§5) -----------------
 
   describe('upsertConnectedMailbox', () => {
+    it('grants the first mailbox to Agents who were added before it, and later ones to nobody', async () => {
+      const { db, store } = await freshStore()
+      const [agent] = await db.query<{ id: string }>(
+        `INSERT INTO agents (email, name, role, status)
+         VALUES ('early@example.test', 'Early', 'agent', 'active') RETURNING id`,
+      )
+
+      const first = await store.upsertConnectedMailbox({ address: 'a@x.test', provider: 'gmail' })
+      await store.upsertConnectedMailbox({ address: 'b@x.test', provider: 'gmail' })
+      const grants = () => db.query('SELECT agent_id, mailbox_id FROM agent_mailbox_access')
+      expect(await grants()).toEqual([{ agent_id: agent.id, mailbox_id: first.id }])
+
+      // Reconnecting must not hand back a grant an admin took away.
+      await db.query('DELETE FROM agent_mailbox_access')
+      await store.upsertConnectedMailbox({ address: 'a@x.test', provider: 'gmail' })
+      expect(await grants()).toEqual([])
+    })
+
     it('inserts a brand-new mailbox as active and returns the row', async () => {
       const { db, store } = await freshStore()
 

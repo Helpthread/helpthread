@@ -326,14 +326,28 @@ export function createMailboxStore(db: Db): MailboxStore {
       // `provider` is deliberately NOT in the SET list: the WHERE below makes
       // it provably equal to EXCLUDED.provider on every row this updates, so
       // assigning it would be dead code that reads like a permitted change.
+      //
+      // `first_mailbox_grants`: Agents added before any mailbox existed were
+      // auto-granted nothing, so the deployment's first mailbox is granted to
+      // all of them (specs/auth/agents-and-auth.md §3.4). The NOT EXISTS reads
+      // the snapshot from before this statement's own insert. A later mailbox
+      // is granted to nobody here; an admin decides who gets it.
       const rows = await (tx ?? db).query<MailboxRow>(
-        `INSERT INTO mailboxes (address, provider)
-         VALUES ($1, $2)
-         ON CONFLICT (address) DO UPDATE SET
-           status = 'active',
-           updated_at = now()
-         WHERE mailboxes.provider = EXCLUDED.provider
-         RETURNING id, address, provider, status`,
+        `WITH connected AS (
+           INSERT INTO mailboxes (address, provider)
+           VALUES ($1, $2)
+           ON CONFLICT (address) DO UPDATE SET
+             status = 'active',
+             updated_at = now()
+           WHERE mailboxes.provider = EXCLUDED.provider
+           RETURNING id, address, provider, status
+         ), first_mailbox_grants AS (
+           INSERT INTO agent_mailbox_access (agent_id, mailbox_id)
+           SELECT agents.id, connected.id FROM agents, connected
+           WHERE NOT EXISTS (SELECT 1 FROM mailboxes)
+           ON CONFLICT DO NOTHING
+         )
+         SELECT id, address, provider, status FROM connected`,
         [input.address, input.provider],
       )
       const row = rows[0]

@@ -171,7 +171,7 @@ export async function handleCreateDraft(
  */
 export async function handleListDrafts(
   request: Request,
-  deps: Pick<DraftsHandlerDeps, 'store'>,
+  deps: Pick<DraftsHandlerDeps, 'store'> & { visibleToAgentId?: string },
 ): Promise<Response> {
   const url = new URL(request.url)
 
@@ -203,7 +203,11 @@ export async function handleListDrafts(
 
   // Over-fetch-by-one for pagination detection — same trick
   // handleListConversations uses (src/api/conversations.ts).
-  const rows = await deps.store.listAwaitingDrafts({ limit: limit + 1, cursor })
+  const rows = await deps.store.listAwaitingDrafts({
+    limit: limit + 1,
+    cursor,
+    visibleToAgentId: deps.visibleToAgentId,
+  })
   const hasNextPage = rows.length > limit
   const page = rows.slice(0, limit)
 
