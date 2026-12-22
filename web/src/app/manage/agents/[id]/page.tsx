@@ -1,7 +1,7 @@
 import { notFound, redirect } from 'next/navigation'
 import { AgentDetailShell } from '../../../../components/AgentDetailShell'
 import { AgentProfileScreen } from '../../../../components/AgentProfileScreen'
-import { ApiError, getAgent, getMe } from '../../../../lib/api'
+import { ApiError, getAgent, getMe, listPasskeys } from '../../../../lib/api'
 
 /**
  * `/manage/agents/{id}` — admin for anyone, self for their own (HT-54, spec
@@ -20,13 +20,13 @@ export default async function AgentProfilePage({ params }: { params: Promise<{ i
   if (me.id !== id && me.role !== 'admin') redirect(`/manage/agents/${me.id}`)
 
   try {
-    const agent = await getAgent(id)
+    const [agent, passkeys] = await Promise.all([getAgent(id), listPasskeys(id)])
     return (
       <AgentDetailShell agentId={id} active="profile" viewerIsAdmin={me.role === 'admin'}>
         {/* Keyed by the Agent id: the client component seeds its form state
             from `agent` on mount only, so a same-route navigation (Agent A →
             Agent B) must remount rather than reuse A's state against B's id. */}
-        <AgentProfileScreen key={agent.id} agent={agent} viewer={me} />
+        <AgentProfileScreen key={agent.id} agent={agent} viewer={me} passkeys={passkeys} />
       </AgentDetailShell>
     )
   } catch (error) {

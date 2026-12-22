@@ -18,9 +18,21 @@
  * missing Agent). A web-side sleep on top of that adds nothing but latency.
  */
 
+import type {
+  AuthenticationResponseJSON,
+  PublicKeyCredentialRequestOptionsJSON,
+} from '@simplewebauthn/browser'
 import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
-import { ApiError, acceptInvite, postSetup, postVerify } from './api'
+import {
+  ApiError,
+  acceptInvite,
+  type PasskeyChallenge,
+  postPasskeyLoginOptions,
+  postSetup,
+  postVerify,
+  postVerifyWebAuthn,
+} from './api'
 import { sanitizeNextPath } from './next-path'
 import { mintSessionCookie, SESSION_COOKIE_NAME, sessionCookieOptions } from './session'
 
@@ -62,6 +74,44 @@ export async function loginAction(
   cookieStore.set(SESSION_COOKIE_NAME, await mintSessionCookie(agentId), sessionCookieOptions())
 
   // Throws internally (Next's redirect signal) — this call never returns.
+  redirect(sanitizeNextPath(nextPathRaw))
+}
+
+/** A fresh login challenge for the browser's passkey prompt, or `null` when one couldn't be minted. */
+export async function passkeyLoginOptionsAction(): Promise<PasskeyChallenge<PublicKeyCredentialRequestOptionsJSON> | null> {
+  try {
+    return await postPasskeyLoginOptions()
+  } catch {
+    return null
+  }
+}
+
+/**
+ * `loginAction` for a passkey (specs/auth/passkeys.md §4.4): same session,
+ * same redirect. `expired` is the one failure worth telling apart, because
+ * a fresh challenge fixes it.
+ */
+export async function loginWithPasskeyAction(
+  input: { response: AuthenticationResponseJSON; challengeToken: string },
+  nextPathRaw: string,
+): Promise<LoginActionResult & { expired?: boolean }> {
+  let agentId: string
+  try {
+    const { agent } = await postVerifyWebAuthn(input)
+    agentId = agent.id
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      return {
+        ok: false,
+        expired: error.code === 'challenge_expired',
+        message: "That passkey didn't work. Sign in with your password instead.",
+      }
+    }
+    return { ok: false, message: 'Could not reach the server. Please try again.' }
+  }
+
+  const cookieStore = await cookies()
+  cookieStore.set(SESSION_COOKIE_NAME, await mintSessionCookie(agentId), sessionCookieOptions())
   redirect(sanitizeNextPath(nextPathRaw))
 }
 

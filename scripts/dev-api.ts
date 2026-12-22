@@ -29,6 +29,8 @@
  * - `HT_DEV_SETUP_SECRET` — the `/setup` bootstrap secret (issue #227).
  *   Defaults to the clearly-dev-only `helpthread-dev-setup-secret` — never
  *   reuse this default outside a local machine.
+ * - `HT_DEV_UI_URL` — the origin the inbox UI is opened at, which passkeys
+ *   are bound to. Defaults to `http://localhost:3000`. An IP address won't do.
  * - `HT_DEV_PORT` — HTTP port to listen on. Defaults to `8787`.
  * - `HT_DEV_DB_PATH` — optional PGlite data directory. Omitted (the default)
  *   runs a fresh in-memory database, seeded with demo conversations on every
@@ -41,6 +43,8 @@ import { createServer } from 'node:http'
 import { createInboxApi } from '../src/api/index.js'
 import { createPasswordAuthProvider } from '../src/auth/password-provider.js'
 import type { AuthProvider } from '../src/auth/provider.js'
+import { createWebAuthnAuthProvider } from '../src/auth/webauthn-provider.js'
+import { resolveWebAuthnRp } from '../src/auth/webauthn-rp.js'
 import { createPgliteDb } from '../src/db/client.js'
 import { migrate } from '../src/db/migrate.js'
 import { createDevBlobStore } from '../src/dev/dev-blob-store.js'
@@ -65,6 +69,7 @@ import { createImapWatchStateStore } from '../src/store/imap-watch-state.js'
 import { createInboundDeliveryStore } from '../src/store/inbound-deliveries.js'
 import { createMailboxStore } from '../src/store/mailboxes.js'
 import { createSavedReplyStore } from '../src/store/saved-replies.js'
+import { createWebAuthnStore } from '../src/store/webauthn.js'
 import { createWebhookEndpointStore } from '../src/store/webhook-endpoints.js'
 
 const PORT = Number(process.env.HT_DEV_PORT ?? 8787)
@@ -75,6 +80,7 @@ const API_TOKEN = process.env.HT_DEV_TOKEN ?? 'helpthread-dev-token'
 // local machine.
 const SETUP_SECRET = process.env.HT_DEV_SETUP_SECRET ?? 'helpthread-dev-setup-secret'
 const DB_PATH = process.env.HT_DEV_DB_PATH
+const UI_URL = process.env.HT_DEV_UI_URL ?? 'http://localhost:3000'
 const MAIL_DOMAIN = 'mail.dev.localhost'
 const SUPPORT_ADDRESS = 'support@dev.localhost'
 
@@ -104,6 +110,21 @@ async function main(): Promise<void> {
   const agentStore = createAgentStore(db)
   const mailboxStore = createMailboxStore(db)
   const authProviders: AuthProvider[] = [createPasswordAuthProvider({ agentStore })]
+
+  // Passkeys, wired as `src/composition/root.ts` wires them.
+  const webauthn = {
+    db,
+    store: createWebAuthnStore(db),
+    agentStore,
+    providers: authProviders,
+    keyring: KEYRING,
+    rp: resolveWebAuthnRp(UI_URL),
+    rpName: 'Helpthread',
+    sender,
+    mailDomain: MAIL_DOMAIN,
+    supportAddress: SUPPORT_ADDRESS,
+  }
+  authProviders.push(createWebAuthnAuthProvider(webauthn))
 
   let seededCount: number | undefined
   if (DB_PATH === undefined) {
@@ -191,6 +212,7 @@ async function main(): Promise<void> {
       queue,
     },
     savedReplies: { store: createSavedReplyStore(db), mailboxStore },
+    webauthn,
     imapConnect: {
       service: imapConnectService,
       configStore: imapConfigStore,

@@ -10,9 +10,9 @@
  * placeholder until reviewed.**
  *
  * Renders whatever `GET /auth/providers` reports (spec §6/§7): one
- * email+password form per `kind: 'credentials'` descriptor. v1 has exactly
- * one (`password`) — a marketplace module would add a `kind` this seam
- * doesn't render yet ("Sign in with …"), not built here (spec §11).
+ * email+password form per `kind: 'credentials'` descriptor, and the passkey
+ * button for `kind: 'webauthn'`. A marketplace module would add a `kind` this
+ * seam doesn't render yet ("Sign in with …"), not built here (spec §11).
  *
  * Two deliberate departures from "compose only from `ds/**`", both because
  * the frozen design system genuinely lacks the piece needed, not because it
@@ -32,19 +32,42 @@
  *   Pressing Enter in either field still submits the form natively, no JS
  *   trick needed for that path.
  *
- * A third, milder instance of the same HT-52 gap: the EMAIL field does use
- * `ds/core/TextInput`, which means it cannot carry `type="email"`,
- * `name="email"`, or `autoComplete="username"` — weakening password managers'
- * username↔password pairing on this form. Same expiry path (HT-52's `type`
- * prop, plus pass-through `name`/`autoComplete`), noted so the limitation is
- * a tracked trade-off, not an oversight.
+ * The email field is a native input for the same reason: password managers
+ * need `autoComplete="username"`, and the browser only offers passkeys in its
+ * autofill list on a field that also says `webauthn`.
+ *
+ * Passkeys (specs/auth/passkeys.md §6.2) are offered two ways when the engine
+ * lists the provider: in the email field's autofill, where the browser can do
+ * that, and always as a button.
  */
 
-import { useRef, useState, useTransition } from 'react'
+import {
+  browserSupportsWebAuthn,
+  browserSupportsWebAuthnAutofill,
+  startAuthentication,
+  WebAuthnAbortService,
+} from '@simplewebauthn/browser'
+import { unstable_rethrow } from 'next/navigation'
+import { useEffect, useRef, useState, useTransition } from 'react'
 import type { AuthProviderDescriptor } from '../lib/api-types'
-import { loginAction } from '../lib/auth-actions'
+import { loginAction, loginWithPasskeyAction, passkeyLoginOptionsAction } from '../lib/auth-actions'
 import { Button } from './ds/core/Button'
-import { TextInput } from './ds/core/TextInput'
+
+/** Swap the autofill challenge for a new one well inside the engine's 5-minute limit. */
+const AUTOFILL_CHALLENGE_MS = 3 * 60 * 1000
+
+const inputStyle = {
+  width: '100%',
+  boxSizing: 'border-box',
+  fontFamily: 'var(--ht-sans)',
+  fontSize: 12.5,
+  color: 'var(--ht-ink)',
+  background: 'var(--ht-bg)',
+  border: '1px solid var(--ht-divider)',
+  borderRadius: 'var(--ht-radius-sm)',
+  padding: '8px 10px',
+  outline: 'none',
+} as const
 
 function CredentialsForm({ provider, next }: { provider: AuthProviderDescriptor; next: string }) {
   const formRef = useRef<HTMLFormElement>(null)
@@ -87,14 +110,19 @@ function CredentialsForm({ provider, next }: { provider: AuthProviderDescriptor;
       >
         Email
       </label>
-      <TextInput
+      {/* Native inputs, not ds/core/TextInput — see the module comment above. */}
+      <input
         id="ht-login-email"
+        name="email"
+        type="email"
+        autoComplete="username webauthn"
+        required
         value={email}
-        onChange={(event: { target: { value: string } }) => {
+        onChange={(event) => {
           setEmail(event.target.value)
           if (error !== null) setError(null)
         }}
-        style={{ padding: '8px 10px', fontSize: 12.5 }}
+        style={inputStyle}
       />
 
       <label
@@ -109,7 +137,6 @@ function CredentialsForm({ provider, next }: { provider: AuthProviderDescriptor;
       >
         Password
       </label>
-      {/* Native input, not ds/core/TextInput — see the module comment above. */}
       <input
         id="ht-login-password"
         name="password"
@@ -122,18 +149,7 @@ function CredentialsForm({ provider, next }: { provider: AuthProviderDescriptor;
           setPassword(event.target.value)
           if (error !== null) setError(null)
         }}
-        style={{
-          width: '100%',
-          boxSizing: 'border-box',
-          fontFamily: 'var(--ht-sans)',
-          fontSize: 12.5,
-          color: 'var(--ht-ink)',
-          background: 'var(--ht-bg)',
-          border: '1px solid var(--ht-divider)',
-          borderRadius: 'var(--ht-radius-sm)',
-          padding: '8px 10px',
-          outline: 'none',
-        }}
+        style={inputStyle}
       />
 
       {error !== null && (
@@ -162,6 +178,113 @@ function CredentialsForm({ provider, next }: { provider: AuthProviderDescriptor;
         </Button>
       </div>
     </form>
+  )
+}
+
+function PasskeySignIn({ next }: { next: string }) {
+  const [supported, setSupported] = useState(false)
+  // While the button's own prompt is open the autofill one must be off: the
+  // browser allows one at a time.
+  const [prompting, setPrompting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [isPending, startTransition] = useTransition()
+  const [autofillRound, setAutofillRound] = useState(0)
+
+  useEffect(() => setSupported(browserSupportsWebAuthn()), [])
+
+  function finish(
+    credential: {
+      response: Awaited<ReturnType<typeof startAuthentication>>
+      challengeToken: string
+    },
+    onExpired: () => void,
+  ): void {
+    startTransition(async () => {
+      try {
+        const result = await loginWithPasskeyAction(credential, next)
+        // A successful login redirects server-side and never returns here.
+        if (result.expired) onExpired()
+        else {
+          setError(result.message ?? null)
+          setAutofillRound((round) => round + 1)
+        }
+      } catch (failure) {
+        unstable_rethrow(failure)
+        setError('Could not reach the server. Please try again.')
+      }
+    })
+  }
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `autofillRound` re-runs this with a fresh challenge; `finish` only closes over stable values
+  useEffect(() => {
+    if (prompting) return
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    async function offer(): Promise<void> {
+      if (!(await browserSupportsWebAuthnAutofill())) return
+      const challenge = await passkeyLoginOptionsAction()
+      if (stopped || challenge === null) return
+      timer = setTimeout(() => setAutofillRound((round) => round + 1), AUTOFILL_CHALLENGE_MS)
+      const response = await startAuthentication({
+        optionsJSON: challenge.options,
+        useBrowserAutofill: true,
+      })
+      clearTimeout(timer)
+      if (stopped) return
+      finish({ response, challengeToken: challenge.challengeToken }, () => void prompt())
+    }
+    // Rejects when the offer is withdrawn or dismissed. Neither is an error to show.
+    offer().catch(() => {})
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      WebAuthnAbortService.cancelCeremony()
+    }
+  }, [prompting, autofillRound])
+
+  async function prompt(isRetry = false): Promise<void> {
+    setPrompting(true)
+    setError(null)
+    try {
+      const challenge = await passkeyLoginOptionsAction()
+      if (challenge === null) {
+        setError('Could not reach the server. Please try again.')
+        return
+      }
+      const response = await startAuthentication({ optionsJSON: challenge.options })
+      finish({ response, challengeToken: challenge.challengeToken }, () => {
+        if (isRetry) setError('That took too long. Please try again.')
+        else void prompt(true)
+      })
+    } catch {
+      // Closing the browser's prompt lands here, and browsers don't say why.
+      setError('No passkey was used. Try again, or use your password.')
+    } finally {
+      setPrompting(false)
+    }
+  }
+
+  if (!supported) return null
+
+  return (
+    <div style={{ marginTop: 12, width: '100%', maxWidth: 280, textAlign: 'left' }}>
+      <Button
+        variant="outline"
+        disabled={prompting || isPending}
+        onClick={() => void prompt()}
+        style={{ width: '100%', justifyContent: 'center' }}
+      >
+        Sign in with a passkey
+      </Button>
+      {error !== null && (
+        <div
+          role="alert"
+          style={{ marginTop: 8, fontSize: 12.5, fontWeight: 600, color: 'var(--ht-critical)' }}
+        >
+          {error}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -227,6 +350,7 @@ export function LoginScreen({
       {credentialsProviders.map((provider) => (
         <CredentialsForm key={provider.key} provider={provider} next={next} />
       ))}
+      {providers.some((provider) => provider.kind === 'webauthn') && <PasskeySignIn next={next} />}
     </div>
   )
 }
