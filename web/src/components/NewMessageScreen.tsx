@@ -9,6 +9,9 @@
  * until it is sent, as plain text. The idempotency key is kept with it, so
  * sending again after losing the connection, even after a reload, can't start
  * a second conversation.
+ *
+ * Forwarding is the same screen: the engine adds the forwarded conversation
+ * below the message, and each forwarded conversation has its own saved text.
  */
 
 import { useRouter } from 'next/navigation'
@@ -41,6 +44,16 @@ const STORAGE_KEY = 'helpthread.new-message'
 const MAX_SUBJECT_LENGTH = 255
 const MAX_TEXT_LENGTH = 5000
 
+/** The conversation being forwarded. */
+export interface ForwardSource {
+  id: string
+  number: number
+  subject: string
+  /** How many of its messages the recipient will get. */
+  messageCount: number
+  hasAttachments: boolean
+}
+
 interface SavedMessage {
   to: string
   subject: string
@@ -48,9 +61,9 @@ interface SavedMessage {
   key: string
 }
 
-function readSaved(): SavedMessage | null {
+function readSaved(storageKey: string): SavedMessage | null {
   try {
-    const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) ?? 'null') as SavedMessage
+    const saved = JSON.parse(window.localStorage.getItem(storageKey) ?? 'null') as SavedMessage
     const usable = [saved?.to, saved?.subject, saved?.text, saved?.key].every(
       (field) => typeof field === 'string',
     )
@@ -114,24 +127,29 @@ function FormatButton({
 export function NewMessageScreen({
   mailboxes,
   defaultMailboxId,
+  forward = null,
 }: {
   /** Connected mailboxes the Agent can send from. */
   mailboxes: MailboxSummary[]
   defaultMailboxId: string | null
+  forward?: ForwardSource | null
 }) {
+  const storageKey = forward === null ? STORAGE_KEY : `${STORAGE_KEY}.${forward.id}`
+  const initialSubject =
+    forward === null ? '' : `Fwd: ${forward.subject}`.slice(0, MAX_SUBJECT_LENGTH)
   const router = useRouter()
   const showToast = useToast()
   const [isPending, startTransition] = useTransition()
   const [mailboxId, setMailboxId] = useState(defaultMailboxId)
   const [to, setTo] = useState('')
-  const [subject, setSubject] = useState('')
+  const [subject, setSubject] = useState(initialSubject)
   const [textLength, setTextLength] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const keyRef = useRef('')
 
   useEffect(() => {
-    const saved = readSaved()
+    const saved = readSaved(storageKey)
     keyRef.current = saved?.key ?? crypto.randomUUID()
     if (saved !== null) {
       setTo(saved.to)
@@ -140,7 +158,7 @@ export function NewMessageScreen({
       setTextLength(saved.text.length)
     }
     document.getElementById('ht-new-to')?.focus()
-  }, [])
+  }, [storageKey])
 
   function save(change: { to?: string; subject?: string } = {}): void {
     const next: SavedMessage = {
@@ -150,10 +168,10 @@ export function NewMessageScreen({
       key: keyRef.current,
       ...change,
     }
-    if (next.to === '' && next.subject === '' && next.text === '') {
-      window.localStorage.removeItem(STORAGE_KEY)
+    if (next.to === '' && next.subject === initialSubject && next.text === '') {
+      window.localStorage.removeItem(storageKey)
     } else {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+      window.localStorage.setItem(storageKey, JSON.stringify(next))
     }
     setError(null)
   }
@@ -195,6 +213,7 @@ export function NewMessageScreen({
           subject: subject.trim(),
           text: textOf(el),
           html: hasRichFormatting(el) ? el.innerHTML : undefined,
+          forwardOf: forward?.id,
         },
         keyRef.current,
       ).catch(() => null)
@@ -208,10 +227,10 @@ export function NewMessageScreen({
         )
         return
       }
-      window.localStorage.removeItem(STORAGE_KEY)
+      window.localStorage.removeItem(storageKey)
       showToast(
         result.delivered
-          ? { title: 'Message sent' }
+          ? { title: forward === null ? 'Message sent' : 'Conversation forwarded' }
           : {
               title: "The message couldn't be delivered",
               detail: "It's saved in this conversation, marked as failed.",
@@ -240,7 +259,7 @@ export function NewMessageScreen({
     <main onKeyDown={onKeyDown} style={{ ...SURFACE_STYLE, padding: '24px 28px' }}>
       <div style={{ maxWidth: 720 }}>
         <h1 style={{ margin: '0 0 18px', fontSize: 18, fontWeight: 700, color: 'var(--ht-ink)' }}>
-          New message
+          {forward === null ? 'New message' : `Forward conversation #${forward.number}`}
         </h1>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <Field id="ht-new-from" label="From">
@@ -274,7 +293,7 @@ export function NewMessageScreen({
             <TextInput
               id="ht-new-to"
               value={to}
-              placeholder="customer@example.com"
+              placeholder={forward === null ? 'customer@example.com' : 'colleague@example.com'}
               onChange={(event: { target: { value: string } }) => {
                 setTo(event.target.value)
                 save({ to: event.target.value })
@@ -333,6 +352,17 @@ export function NewMessageScreen({
           />
         </div>
 
+        {forward !== null && (
+          <p style={{ margin: '10px 0 0', fontSize: 12.5, color: 'var(--ht-ink-muted)' }}>
+            {forward.messageCount === 1
+              ? 'The message from this conversation is'
+              : `The ${forward.messageCount} messages from this conversation are`}{' '}
+            added below yours. Internal notes and drafts aren&apos;t included
+            {forward.hasAttachments ? ', and neither are attachments' : ''}. Answers come back as a
+            new conversation, which the customer can&apos;t see.
+          </p>
+        )}
+
         {error !== null && (
           <div
             role="alert"
@@ -354,7 +384,7 @@ export function NewMessageScreen({
           <span style={{ flex: 1 }} />
           <span style={{ fontSize: 11, color: 'var(--ht-ink-dim)' }}>⌘/Ctrl + ↵ to send</span>
           <Button variant="primary" disabled={!canSend} onClick={send}>
-            {isPending ? 'Sending…' : 'Send message'}
+            {isPending ? 'Sending…' : forward === null ? 'Send message' : 'Forward'}
           </Button>
         </div>
       </div>

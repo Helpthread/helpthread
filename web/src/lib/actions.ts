@@ -93,7 +93,7 @@ export async function sendReplyAction(
 
 /** Start a conversation (spec §4j). `delivered` is false when the conversation was created but the provider refused the message. */
 export async function startConversationAction(
-  input: { mailboxId: string; to: string; subject: string; text: string; html?: string },
+  input: Parameters<typeof createConversation>[0],
   idempotencyKey: string,
 ): Promise<
   | { ok: true; conversationId: string; delivered: boolean }

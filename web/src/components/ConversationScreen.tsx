@@ -1212,10 +1212,7 @@ export function ConversationScreen({
               <MenuItem
                 onClick={() => {
                   setMoreMenuOpen(false)
-                  showToast({
-                    title: "Forward isn't wired yet",
-                    detail: 'Designed for v1 — arriving in a later increment.',
-                  })
+                  router.push(`/new?forward=${conversation.id}`)
                 }}
               >
                 Forward

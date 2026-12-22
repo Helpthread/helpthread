@@ -312,7 +312,15 @@ export function postReply(
 
 /** `POST /api/v1/conversations` (spec §4j) — an Agent writes to a customer first. Same `Idempotency-Key` rules as {@link postReply}. */
 export function createConversation(
-  input: { mailboxId: string; to: string; subject: string; text: string; html?: string },
+  input: {
+    mailboxId: string
+    to: string
+    subject: string
+    text: string
+    html?: string
+    /** A conversation to forward: the engine adds its messages below `text`. */
+    forwardOf?: string
+  },
   idempotencyKey: string,
 ): Promise<{ conversationId: string; number: number; thread: ThreadView }> {
   return request('/api/v1/conversations', {

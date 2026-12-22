@@ -1180,6 +1180,8 @@ export interface ConversationStart {
   customerEmail: string
   mailboxId: string
   assigneeAgentId: string
+  /** The conversation this one forwards. It gets a note saying so. */
+  forwardedFrom?: string
 }
 
 /** Raw `conversations` row shape, before mapping to {@link StoredConversation}. */
@@ -1634,10 +1636,10 @@ export function createConversationStore(db: Db): ConversationStore {
       return db.transaction(async (tx) => {
         if (options?.startConversation !== undefined) {
           const start = options.startConversation
-          const inserted = await tx.query<{ id: string }>(
+          const [inserted] = await tx.query<{ number: number }>(
             `INSERT INTO conversations (id, subject, customer_email, mailbox_id, assignee_agent_id)
              VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (id) DO NOTHING RETURNING id`,
+             ON CONFLICT (id) DO NOTHING RETURNING number`,
             [
               conversationId,
               start.subject,
@@ -1646,12 +1648,21 @@ export function createConversationStore(db: Db): ConversationStore {
               start.assigneeAgentId,
             ],
           )
-          if (inserted.length > 0) {
+          if (inserted !== undefined) {
             await appendOutboxEventInTx(tx, {
               type: 'conversation.created',
               conversationId,
               data: {},
             })
+            if (start.forwardedFrom !== undefined) {
+              await appendThreadInTx(tx, start.forwardedFrom, {
+                direction: 'note',
+                messageId: null,
+                fromAddress: thread.fromAddress,
+                bodyText: `Forwarded to ${start.customerEmail} in conversation #${inserted.number}.`,
+                authorAgentId: start.assigneeAgentId,
+              })
+            }
           }
         }
 

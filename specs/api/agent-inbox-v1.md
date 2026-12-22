@@ -477,13 +477,18 @@ open to every Agent so the picker works regardless of who authored the library.
 An Agent writes to a customer first. Needs the acting-Agent header (`401` without it) and an
 `Idempotency-Key`, under the same rules as §4a.
 
-Body: `{ mailboxId, to, subject, text, html?, thenSetStatus? }`
+Body: `{ mailboxId, to, subject, text, html?, thenSetStatus?, forwardOf? }`
 
 - `mailboxId`: a connected mailbox the Agent has access to. The message is sent from it.
 - `to`: one email address, which becomes the conversation's customer. Not one of the
   deployment's own mailboxes.
 - `subject`: one line, 1 to 255 characters. Sent as written, with no `Re:`.
 - `text`, `html`, `thenSetStatus`: as in §4a.
+- `forwardOf`: the id of a conversation to forward. Its messages are written out, as plain
+  text and oldest first, below `text` (and `html`, when given). Only what the customer could
+  see is included: never notes, drafts or undelivered messages. Attachments are not sent.
+  The recipient answers in the new conversation, not the original, and the original gets a
+  note saying who it was forwarded to. `400` if the Agent has no access to it.
 
 `201 { conversationId, number, thread: ThreadView }`. The conversation is assigned to the
 Agent who started it. The message is sent the way a reply is, with the reply token in both
