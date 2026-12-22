@@ -697,6 +697,45 @@ describe('createConversationStore', () => {
       expect(closedOnly.map((c) => c.id)).toEqual([closedId])
     })
 
+    it('searches subject, address, tags, number and message text, needing every word', async () => {
+      const { db, store } = await freshStore()
+      const { conversationId: order } = await store.createConversation(newConversation())
+      const { conversationId: other } = await store.createConversation(
+        newConversation({
+          subject: '100% off_code',
+          customerEmail: 'maria@shop.test',
+          firstMessage: {
+            direction: 'inbound',
+            messageId: '<inbound-2@shop.test>',
+            fromAddress: 'maria@shop.test',
+            bodyHtml: '<p class="invoice">My <b>coupon</b> failed</p>',
+          },
+        }),
+      )
+      await store.setConversationTags(order, ['VIP'])
+      await setStatus(db, other, 'closed')
+      const orderNumber = (await store.getConversation(order))?.number
+      const find = async (...searchTerms: string[]) =>
+        (await store.listConversations({ limit: 50, searchTerms })).map((c) => c.id)
+
+      expect(await find('ORDER')).toEqual([order])
+      expect(await find('maria@shop')).toEqual([other])
+      expect(await find('vip')).toEqual([order])
+      expect(await find(`#${orderNumber}`)).toEqual([order])
+      expect(await find('coupon')).toEqual([other])
+      expect(await find('coupon', 'maria')).toEqual([other])
+      expect(await find('coupon', 'order')).toEqual([])
+      // Markup is not text, and LIKE's wildcards are ordinary characters.
+      expect(await find('invoice')).toEqual([])
+      expect(await find('0%')).toEqual([other])
+      expect(await find('f_c')).toEqual([other])
+      expect(await find('h_l')).toEqual([])
+      // A folder still narrows.
+      expect(
+        await store.listConversations({ limit: 50, folder: 'open', searchTerms: ['coupon'] }),
+      ).toEqual([])
+    })
+
     it("the open folder is active + pending; 'closed' and 'spam' are exact (spec §3a's folder semantics)", async () => {
       const { db, store } = await freshStore()
       const { conversationId: activeId } = await store.createConversation(newConversation())
@@ -1501,6 +1540,21 @@ describe('createConversationStore', () => {
       )
       return row.id
     }
+
+    it('does not search unsent drafts or return deleted conversations', async () => {
+      const { db, store } = await freshStore()
+      const assistantId = await createTestAssistant(db)
+      const { conversationId } = await store.createConversation(newConversation())
+      await store.appendDraft(conversationId, {
+        assistantId,
+        bodyText: 'secretword',
+        idempotencyKey: 'search-draft-1',
+      })
+      expect(await store.listConversations({ limit: 50, searchTerms: ['secretword'] })).toEqual([])
+      expect(await store.listConversations({ limit: 50, searchTerms: ['order'] })).toHaveLength(1)
+      await setStatus(db, conversationId, 'deleted')
+      expect(await store.listConversations({ limit: 50, searchTerms: ['order'] })).toEqual([])
+    })
 
     /** Insert a real `agents` row directly — resolveDraft's approved_by_agent_id FKs to it. */
     async function createTestAgent(db: Db, email = 'agent@example.test'): Promise<string> {

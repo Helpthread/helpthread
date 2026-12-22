@@ -15,6 +15,7 @@ const ROWS: Array<{ keys: ReactNode; label: string }> = [
     ),
     label: 'Move through the inbox',
   },
+  { keys: <Kbd>/</Kbd>, label: 'Search conversations' },
   { keys: <Kbd>↵</Kbd>, label: 'Open the selected conversation' },
   { keys: <Kbd>x</Kbd>, label: 'Select the focused conversation' },
   {

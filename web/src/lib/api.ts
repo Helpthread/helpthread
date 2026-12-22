@@ -289,6 +289,16 @@ export function listConversations(options: {
   return request(`/api/v1/conversations?${params}`)
 }
 
+/** Search conversations in every folder (spec §3a's `q`). */
+export function searchConversations(
+  query: string,
+  cursor?: string,
+): Promise<ConversationListResponse> {
+  const params = new URLSearchParams({ q: query })
+  if (cursor !== undefined) params.set('cursor', cursor)
+  return request(`/api/v1/conversations?${params}`, { actingAgent: true })
+}
+
 export function getConversation(id: string): Promise<ConversationDetail> {
   return request(`/api/v1/conversations/${segment(id)}`)
 }

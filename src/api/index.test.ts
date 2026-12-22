@@ -421,6 +421,37 @@ describe('createInboxApi', () => {
       expect(spamBody.conversations.map((c) => c.id)).toEqual([spamId])
     })
 
+    it('q searches every folder, pages with the cursor, and rejects blank or oversized input', async () => {
+      const { db, store, api } = await freshApi()
+      const { conversationId: a } = await store.createConversation(newConversation())
+      const { conversationId: b } = await store.createConversation(newConversation())
+      await store.createConversation(newConversation({ subject: 'Unrelated' }))
+      await db.query("UPDATE conversations SET subject = 'Zebra crossing' WHERE id IN ($1, $2)", [
+        a,
+        b,
+      ])
+      await setStatus(db, b, 'spam')
+      const search = async (query: string) => {
+        const res = await api(get(`/api/v1/conversations?${query}`))
+        return (await res.json()) as {
+          conversations: Array<{ id: string }>
+          nextCursor: string | null
+        }
+      }
+
+      const first = await search('q=zebra+CROSS&limit=1')
+      const second = await search(`q=zebra+CROSS&limit=1&cursor=${first.nextCursor}`)
+      const found = [...first.conversations, ...second.conversations].map((c) => c.id)
+      expect(found.sort()).toEqual([a, b].sort())
+      expect(second.nextCursor).toBeNull()
+      expect((await search('q=zebra&status=open')).conversations.map((c) => c.id)).toEqual([a])
+      expect((await search('q=zebra%00')).conversations).toHaveLength(2)
+
+      for (const q of ['', '+', 'x'.repeat(201), 'a+'.repeat(11)]) {
+        expect((await api(get(`/api/v1/conversations?q=${q}`))).status).toBe(400)
+      }
+    })
+
     it("rejects raw statuses as filter values — 'active' and 'pending' are not folders", async () => {
       const { api } = await freshApi()
       for (const value of ['active', 'pending']) {

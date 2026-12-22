@@ -34,6 +34,7 @@ import {
   postReply,
   putAssignee,
   putTags,
+  searchConversations,
   setStatus,
 } from './api'
 import { SESSION_COOKIE_NAME, verifySessionCookie } from './session'
@@ -179,6 +180,18 @@ export async function deleteConversationAction(conversationId: string): Promise<
  * five folders fetch unpaged). Plain data in, plain data out so the client
  * screen can append it to in-memory state without a route navigation.
  */
+export async function loadMoreResultsAction(
+  query: string,
+  cursor: string,
+): Promise<{ conversations: ConversationSummary[]; nextCursor: string | null }> {
+  // Throws like `loadOlderAction`, for the same reason.
+  if (!(await hasValidSession())) {
+    throw new Error('unauthorized')
+  }
+  const page = await searchConversations(query, cursor)
+  return { conversations: page.conversations, nextCursor: page.nextCursor }
+}
+
 export async function loadOlderAction(
   folder: Extract<ConversationFolder, 'closed' | 'spam'>,
   cursor: string,
