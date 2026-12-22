@@ -1,7 +1,7 @@
 /**
  * The Assistants admin API (HT-70; specs/plugins/substrate-v1.md §3):
  * `POST /api/v1/assistants` (returns the token ONCE), `GET /api/v1/assistants`,
- * `PATCH /api/v1/assistants/{id}` (name, status),
+ * `PATCH /api/v1/assistants/{id}` (name, status, canTriage),
  * `POST /api/v1/assistants/{id}/rotate-token`.
  *
  * Same conventions as `src/api/agents.ts`: each handler is a pure function
@@ -21,7 +21,12 @@
 import { randomUUID } from 'node:crypto'
 import { mintAssistantToken } from '../auth/assistant-token.js'
 import type { AgentRecord } from '../store/agents.js'
-import type { AssistantRecord, AssistantStatus, AssistantStore } from '../store/assistants.js'
+import type {
+  AssistantPatch,
+  AssistantRecord,
+  AssistantStatus,
+  AssistantStore,
+} from '../store/assistants.js'
 import { apiError, json } from './responses.js'
 import { isUuid } from './uuid.js'
 
@@ -74,6 +79,7 @@ interface AssistantJson {
   name: string
   module: string
   status: AssistantStatus
+  canTriage: boolean
   createdByAgentId: string | null
   createdAt: string
   updatedAt: string
@@ -85,6 +91,7 @@ function toAssistantJson(assistant: AssistantRecord): AssistantJson {
     name: assistant.name,
     module: assistant.module,
     status: assistant.status,
+    canTriage: assistant.canTriage,
     createdByAgentId: assistant.createdByAgentId,
     createdAt: assistant.createdAt.toISOString(),
     updatedAt: assistant.updatedAt.toISOString(),
@@ -123,6 +130,9 @@ export async function handleCreateAssistant(
   if (name === null || moduleSlug === null) {
     return apiError(400, 'validation_failed', 'name and module are required and must be valid.')
   }
+  if (body.canTriage !== undefined && typeof body.canTriage !== 'boolean') {
+    return apiError(400, 'validation_failed', 'canTriage must be true or false.')
+  }
 
   const assistantId = randomUUID()
   const minted = mintAssistantToken(assistantId)
@@ -132,6 +142,7 @@ export async function handleCreateAssistant(
     module: moduleSlug,
     tokenHash: minted.tokenHash,
     createdByAgentId: actingAgent.id,
+    canTriage: body.canTriage === true,
   })
 
   return json(201, { assistant: toAssistantJson(assistant), token: minted.token })
@@ -153,7 +164,7 @@ export async function handleListAssistants(
 
 // --- PATCH /api/v1/assistants/{id} ----------------------------------------
 
-/** `PATCH /api/v1/assistants/{id}` (spec §3) — admin only. Body: `name` and/or `status` (`'active'|'disabled'`); any other field is `400`. */
+/** `PATCH /api/v1/assistants/{id}` (spec §3) — admin only. Body: `name`, `status` (`'active'|'disabled'`) and/or `canTriage` (boolean); any other field is `400`. */
 export async function handlePatchAssistant(
   id: string,
   actingAgent: AgentRecord | null,
@@ -171,12 +182,12 @@ export async function handlePatchAssistant(
     return apiError(400, 'validation_failed', 'Request body must be a JSON object.')
 
   for (const key of Object.keys(body)) {
-    if (key !== 'name' && key !== 'status') {
+    if (key !== 'name' && key !== 'status' && key !== 'canTriage') {
       return apiError(400, 'validation_failed', `Unknown field '${key}'.`)
     }
   }
 
-  const patch: { name?: string; status?: AssistantStatus } = {}
+  const patch: AssistantPatch = {}
   if ('name' in body) {
     const name = validateName(body.name)
     if (name === null) return apiError(400, 'validation_failed', 'name must be 1-200 characters.')
@@ -187,6 +198,12 @@ export async function handlePatchAssistant(
       return apiError(400, 'validation_failed', "status must be 'active' or 'disabled'.")
     }
     patch.status = body.status
+  }
+  if ('canTriage' in body) {
+    if (typeof body.canTriage !== 'boolean') {
+      return apiError(400, 'validation_failed', 'canTriage must be true or false.')
+    }
+    patch.canTriage = body.canTriage
   }
 
   const updated = await deps.store.patch(id, patch)

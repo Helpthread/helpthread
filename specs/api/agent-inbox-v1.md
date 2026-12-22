@@ -156,7 +156,7 @@ when a real need appears, not preemptively.
   Bearer token, never replacing it — verified before routing under the same constant-time
   discipline (parse the embedded id → single-row lookup → constant-time digest compare). An
   Assistant's capability set is fixed and narrow (read conversations, create drafts, create
-  notes) and enforced at one gate, distinct from every Agent-facing endpoint here.
+  notes; plus tags and status if an admin grants `canTriage`) and enforced at one gate, distinct from every Agent-facing endpoint here.
 
   The Agent Inbox web app also requires a sign-in before it renders any page, but that is a
   web-layer door in front of this same Bearer token, not a second API auth model — see §5.

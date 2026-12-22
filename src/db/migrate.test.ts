@@ -86,6 +86,7 @@ describe('migrate', () => {
       { id: 32, name: 'module_install_credential_escrow' },
       { id: 33, name: 'module_installs_cleanup_pending_state' },
       { id: 34, name: 'customer_email_lookup' },
+      { id: 50, name: 'assistant_can_triage' },
     ])
   })
 
@@ -130,6 +131,7 @@ describe('migrate', () => {
       { id: 32 },
       { id: 33 },
       { id: 34 },
+      { id: 50 },
     ])
   })
 

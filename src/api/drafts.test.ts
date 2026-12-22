@@ -264,6 +264,38 @@ describe('Drafts API + Assistant capability gate (HT-70)', () => {
       }
     })
 
+    it('canTriage lets an Assistant change tags and status, and nothing else; revoking it applies at once', async () => {
+      const { api, store, assistantStore } = await freshApi()
+      const { assistant, token } = await createActiveAssistant(assistantStore)
+      const { conversationId } = await seedConversation(store)
+      const path = `/api/v1/conversations/${conversationId}`
+      const setTags = () =>
+        api(assistantReq('PUT', `${path}/tags`, token, { body: { tags: ['billing'] } }))
+      const setStatus = () =>
+        api(assistantReq('PATCH', path, token, { body: { status: 'pending' } }))
+
+      await assistantStore.patch(assistant.id, { canTriage: true })
+
+      expect(await (await setTags()).json()).toMatchObject({ tags: ['billing'] })
+      expect(await (await setStatus()).json()).toMatchObject({ status: 'pending' })
+
+      for (const request of [
+        assistantReq('DELETE', path, token),
+        assistantReq('POST', `${path}/replies`, token, { body: { text: 'hi' } }),
+        assistantReq('PUT', `${path}/assignee`, token, { body: { assigneeAgentId: null } }),
+        assistantReq('GET', '/api/v1/assistants', token),
+        assistantReq('PATCH', `/api/v1/assistants/${assistant.id}`, token, {
+          body: { canTriage: true },
+        }),
+      ]) {
+        expect((await api(request)).status).toBe(403)
+      }
+
+      await assistantStore.patch(assistant.id, { canTriage: false })
+      expect((await setTags()).status).toBe(403)
+      expect((await setStatus()).status).toBe(403)
+    })
+
     it('an Assistant is 403 on admin surfaces (agents, assistants, mailboxes) and the drafts review queue', async () => {
       const { api, assistantStore } = await freshApi()
       const { token } = await createActiveAssistant(assistantStore)
