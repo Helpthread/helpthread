@@ -789,8 +789,11 @@ async function failInstall(
   if (!result.ok) {
     return { kind: 'deadLetter', reason: reasonCode }
   }
-  const outcome = await finalizeCleanup(deps, result.install)
+  const outcome = await finalizeCleanup(deps, result.install).catch(
+    (): QueueHandlerResult => ({ kind: 'retry' }),
+  )
   if (outcome.kind !== 'retry') return outcome
+  await deps.installs.release(install.id, result.install.leaseToken).catch(() => {})
   // Hand the rest of the cleanup to a fresh job. This one may be on its last
   // attempt, and the module's access must still get turned off.
   await deps.enqueueInstallJob(

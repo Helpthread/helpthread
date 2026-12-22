@@ -1049,6 +1049,41 @@ describe('createModuleInstallHandler', () => {
     expect((await fixtures.assistants.list())[0].status).toBe('disabled')
   })
 
+  it('a database error while cleanup starts hands the cleanup to a fresh job', async () => {
+    const fixtures = await freshFixtures()
+    const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
+    const { provider } = createFakeDeployProvider({ buildStates: ['error'] })
+    let failOnce = true
+    const flakyInstalls: ModuleInstallStore = {
+      ...fixtures.installs,
+      listEvents: async (id) => {
+        const events = await fixtures.installs.listEvents(id)
+        if (failOnce && events.some((e) => e.toState === 'cleanup_pending')) {
+          failOnce = false
+          throw new Error('simulated transient DB failure')
+        }
+        return events
+      },
+    }
+    const enqueued: ModuleInstallJob[] = []
+    const handler = createModuleInstallHandler(
+      baseDeps(fixtures, provider, {
+        installs: flakyInstalls,
+        enqueueInstallJob: async (job) => {
+          enqueued.push(job)
+        },
+      }),
+    )
+
+    const first = makeMessage({ installId: install.id, operatorEnvVars: {} }, INSTALL_MAX_ATTEMPTS)
+    expect(await handler(first)).toEqual({ kind: 'ack' })
+    expect((await fixtures.installs.get(install.id))?.state).toBe('cleanup_pending')
+
+    expect((await handler(makeMessage(enqueued[0]))).kind).toBe('deadLetter')
+    expect((await fixtures.installs.get(install.id))?.state).toBe('build_failed')
+    expect((await fixtures.assistants.list())[0].status).toBe('disabled')
+  })
+
   it('a permanent failure disables a previously-recorded webhook endpoint before reaching its terminal state', async () => {
     const fixtures = await freshFixtures()
     const install0 = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
