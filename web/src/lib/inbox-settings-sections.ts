@@ -15,8 +15,7 @@
  *
  * Section order matches admin-ia.md §1's mailbox-scoped row: Edit Mailbox
  * (**General** here — the engine has no per-inbox name/signature/alias
- * fields yet, so it ships `planned`), Connection Settings (**Connection** —
- * the only `available` entry this pass), Permissions, Auto Reply, then the
+ * fields yet, so it ships `planned`), Connection Settings (**Connection**), Permissions, Auto Reply, then the
  * three free-core-per-catalog surfaces (specs/modules/catalog.md §2.2):
  * Custom Folders, Saved Replies, Satisfaction Ratings.
  */
@@ -76,7 +75,7 @@ export const CORE_INBOX_SETTINGS_SECTIONS: InboxSettingsSection[] = [
     key: 'saved-replies',
     label: 'Saved Replies',
     href: (mailboxId) => sectionHref(mailboxId, 'saved-replies'),
-    status: 'planned',
+    status: 'available',
     source: 'core',
   },
   {

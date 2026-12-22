@@ -81,6 +81,20 @@ export interface MailboxSummary {
   status: MailboxStatus
 }
 
+/** One saved reply (`specs/api/agent-inbox-v1.md` §4h), belonging to exactly one mailbox. */
+export interface SavedReply {
+  id: string
+  mailboxId: string
+  name: string
+  bodyText: string
+  bodyHtml: string | null
+  /** State changes the client applies once the reply is sent; `{}` for a plain saved reply. */
+  actions: { setStatus?: 'closed' | 'pending'; addTags?: string[]; assignToSelf?: boolean }
+  sortOrder: number
+  createdAt: string
+  updatedAt: string
+}
+
 // --- IMAP/SMTP mailbox connection (HT-101; specs/mail/mailbox-connection.md §5) ---
 
 /**
