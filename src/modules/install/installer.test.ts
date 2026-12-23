@@ -6,6 +6,7 @@ import type { QueueMessage } from '../../providers/queue.js'
 import { type AssistantStore, createAssistantStore } from '../../store/assistants.js'
 import {
   createModuleInstallStore,
+  ModuleAlreadyInstalledError,
   type ModuleInstallStore,
   ModuleInstallTransitionError,
 } from '../../store/module-installs.js'
@@ -38,8 +39,10 @@ import {
   ENV_ASSISTANT_TOKEN,
   ENV_WEBHOOK_SECRET,
   type ExtractArtifactFn,
+  encryptSettings,
   INSTALL_MAX_ATTEMPTS,
   type InstallCatalogClient,
+  MODULE_INSTALL_TOPIC,
   type ModuleInstallerDeps,
   type ModuleInstallJob,
 } from './installer.js'
@@ -204,8 +207,22 @@ function wrongChallengeSend() {
   }
 }
 
-function makeMessage(payload: ModuleInstallJob, attempts = 1): QueueMessage<ModuleInstallJob> {
-  return { id: randomUUID(), topic: 'module.install', payload, attempts, enqueuedAt: new Date() }
+type TestSettings = { installId: string; operatorEnvVars?: Record<string, string> }
+
+function makeMessage(
+  { operatorEnvVars, ...job }: Partial<ModuleInstallJob> & TestSettings,
+  attempts = 1,
+): QueueMessage<ModuleInstallJob> {
+  return {
+    id: randomUUID(),
+    topic: MODULE_INSTALL_TOPIC,
+    payload: {
+      settingsCiphertext: encryptSettings(operatorEnvVars ?? {}, CREDENTIAL_KEY),
+      ...job,
+    },
+    attempts,
+    enqueuedAt: new Date(),
+  }
 }
 
 describe('createModuleInstallHandler', () => {
@@ -1133,6 +1150,145 @@ describe('createModuleInstallHandler', () => {
     expect((await fixtures.assistants.list())[0].status).toBe('disabled')
   })
 
+  it('an admin can remove an install whose cleanup was never handed to another job', async () => {
+    const fixtures = await freshFixtures()
+    const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
+    const { provider, calls } = createFakeDeployProvider({ buildStates: ['error'] })
+    let databaseDown = true
+    const handler = createModuleInstallHandler(
+      baseDeps(fixtures, provider, {
+        assistants: {
+          ...fixtures.assistants,
+          async patch(id, patch) {
+            if (databaseDown) throw new Error('simulated database outage')
+            return fixtures.assistants.patch(id, patch)
+          },
+        },
+        enqueueInstallJob: async () => {
+          throw new Error('simulated database outage')
+        },
+      }),
+    )
+    await expect(
+      handler(makeMessage({ installId: install.id }, INSTALL_MAX_ATTEMPTS)),
+    ).rejects.toThrow('simulated database outage')
+    expect((await fixtures.installs.get(install.id))?.state).toBe('cleanup_pending')
+    expect((await fixtures.assistants.list())[0].status).toBe('active')
+    // Its credentials still work, so the module can't be installed a second time.
+    await expect(
+      fixtures.installs.create(newInstallInput(fixtures.connectionId)),
+    ).rejects.toBeInstanceOf(ModuleAlreadyInstalledError)
+
+    databaseDown = false
+    const [agent] = await fixtures.db.query<{ id: string }>('SELECT id FROM agents')
+    const removal = makeMessage({ installId: install.id, removedByAgentId: agent.id })
+    expect(await handler(removal)).toEqual({ kind: 'ack' })
+    expect((await fixtures.installs.get(install.id))?.state).toBe('abandoned')
+    expect((await fixtures.assistants.list())[0].status).toBe('disabled')
+    expect(calls.deleteProject).toBe(1)
+  })
+
+  it('a removal never deletes a project whose id was not recorded, and says one may be left', async () => {
+    const fixtures = await freshFixtures()
+    const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
+    const { provider, calls } = createFakeDeployProvider()
+    const deps = baseDeps(fixtures, {
+      ...provider,
+      async createProject(input) {
+        await provider.createProject(input)
+        throw new Error('simulated lost response')
+      },
+    })
+    const handler = createModuleInstallHandler(deps)
+    expect((await handler(makeMessage({ installId: install.id }))).kind).toBe('retry')
+
+    const [agent] = await fixtures.db.query<{ id: string }>('SELECT id FROM agents')
+    await handler(makeMessage({ installId: install.id, removedByAgentId: agent.id }))
+    expect((await fixtures.installs.get(install.id))?.state).toBe('abandoned')
+    expect(calls.deleteProject).toBe(0)
+    const events = await fixtures.installs.listEvents(install.id)
+    expect(events.at(-1)?.detail).toMatchObject({ projectDeleted: false })
+  })
+
+  it('a worker that lost the install cannot turn its Assistant back on after a removal', async () => {
+    const fixtures = await freshFixtures()
+    const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
+    const { provider } = createFakeDeployProvider()
+    const [agent] = await fixtures.db.query<{ id: string }>('SELECT id FROM agents')
+    const slowInstalls: ModuleInstallStore = {
+      ...fixtures.installs,
+      async provisionAssistant(id, fence, assistant) {
+        expect(await fixtures.installs.provisionAssistant(id, fence, assistant)).toBe(true)
+        // Then this worker stalls past its lease before writing again, and a removal runs.
+        await fixtures.db.query(
+          "UPDATE module_installs SET lease_expires_at = now() - interval '1 second'",
+        )
+        const removal = makeMessage({ installId: id, removedByAgentId: agent.id })
+        await createModuleInstallHandler(baseDeps(fixtures, provider))(removal)
+        return fixtures.installs.provisionAssistant(id, fence, { ...assistant, tokenHash: 'late' })
+      },
+    }
+    const late = createModuleInstallHandler(
+      baseDeps(fixtures, provider, { installs: slowInstalls }),
+    )
+    expect(await late(makeMessage({ installId: install.id }))).toEqual({ kind: 'ack' })
+    const [assistant] = await fixtures.assistants.list()
+    expect(assistant.status).toBe('disabled')
+    expect((await fixtures.assistants.getForAuth(assistant.id))?.tokenHash).not.toBe('late')
+    expect((await fixtures.installs.get(install.id))?.state).toBe('abandoned')
+  })
+
+  it('fails an install whose webhook was deleted before it could be turned on', async () => {
+    const fixtures = await freshFixtures()
+    const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
+    const { provider } = createFakeDeployProvider()
+    const installs: ModuleInstallStore = {
+      ...fixtures.installs,
+      async transition(id, from, to, fence, options) {
+        if (to === 'active') await fixtures.db.query('DELETE FROM webhook_endpoints')
+        return fixtures.installs.transition(id, from, to, fence, options)
+      },
+    }
+    await createModuleInstallHandler(
+      baseDeps(fixtures, provider, {
+        installs,
+        challenge: { send: correctChallengeSend(fixtures.installs, install.id) },
+      }),
+    )(makeMessage({ installId: install.id, operatorEnvVars: { THIRD_PARTY_KEY: 'x' } }))
+    expect((await fixtures.installs.get(install.id))?.state).toBe('verification_failed')
+    expect((await fixtures.assistants.list())[0].status).toBe('disabled')
+  })
+
+  it('a worker that lost the install cannot turn its webhook back on after a removal', async () => {
+    const fixtures = await freshFixtures()
+    const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
+    const { provider } = createFakeDeployProvider()
+    const [agent] = await fixtures.db.query<{ id: string }>('SELECT id FROM agents')
+    const slowInstalls: ModuleInstallStore = {
+      ...fixtures.installs,
+      async transition(id, from, to, fence, options) {
+        if (to === 'active') {
+          // This worker stalls past its lease, and a removal runs meanwhile.
+          await fixtures.db.query(
+            "UPDATE module_installs SET lease_expires_at = now() - interval '1 second'",
+          )
+          const removal = makeMessage({ installId: id, removedByAgentId: agent.id })
+          const removed = await createModuleInstallHandler(baseDeps(fixtures, provider))(removal)
+          expect(removed).toEqual({ kind: 'ack' })
+        }
+        return fixtures.installs.transition(id, from, to, fence, options)
+      },
+    }
+    await createModuleInstallHandler(
+      baseDeps(fixtures, provider, {
+        installs: slowInstalls,
+        challenge: { send: correctChallengeSend(fixtures.installs, install.id) },
+      }),
+    )(makeMessage({ installId: install.id, operatorEnvVars: { THIRD_PARTY_KEY: 'x' } }))
+    expect((await fixtures.installs.get(install.id))?.state).toBe('abandoned')
+    expect((await fixtures.webhookEndpoints.list()).map((e) => e.status)).toEqual(['disabled'])
+  })
+
   it('a permanent failure disables a previously-recorded webhook endpoint before reaching its terminal state', async () => {
     const fixtures = await freshFixtures()
     const install0 = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
@@ -1307,9 +1463,7 @@ describe('createModuleInstallHandler', () => {
     )
 
     // A later, ordinary redelivery re-enters `endpoint_verified` and
-    // reconciles the endpoint BEFORE attempting the CAS to `active` — FIX
-    // 1b's `ensureEndpointActive`, run unconditionally on every entry into
-    // this state.
+    // turns the endpoint on together with the CAS to `active`.
     const recoveredDeps = baseDeps(fixtures, provider, {
       challenge: { send: correctChallengeSend(fixtures.installs, install.id) },
     })

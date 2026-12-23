@@ -103,7 +103,7 @@
  * claim already lost a race must never clear a newer claim's lease.
  */
 
-import type { Db, SqlValue } from '../db/client.js'
+import type { Db, Queryable, SqlValue } from '../db/client.js'
 
 /**
  * The install lifecycle (migration 030's CHECK constraint, extended by
@@ -277,6 +277,12 @@ export interface TransitionOptions {
    * any terminal failure state (migration 032's doc comment).
    */
   deleteCredentialEscrow?: boolean
+  /**
+   * Turn this webhook endpoint on in the SAME transaction as the state write.
+   * A worker that has lost the fence must not be able to: an admin may have
+   * removed the install meanwhile, and nothing would turn the endpoint off again.
+   */
+  activateWebhookEndpointId?: string
 }
 
 /** Why a {@link ModuleInstallStore.claim} call was refused — see the module doc's "claim" section. */
@@ -286,6 +292,22 @@ export type ModuleInstallClaimRefusalReason = 'not_found' | 'lease_held'
 export type ClaimResult =
   | { ok: true; install: ModuleInstallRecord }
   | { ok: false; reason: ModuleInstallClaimRefusalReason }
+
+/** Thrown by {@link ModuleInstallStore.transition}, which then changes nothing, when `activateWebhookEndpointId` no longer exists: an admin deleted it. */
+export class WebhookEndpointMissingError extends Error {
+  constructor(webhookEndpointId: string) {
+    super(`module-installs: no webhook endpoint with id ${webhookEndpointId}`)
+    this.name = 'WebhookEndpointMissingError'
+  }
+}
+
+/** Thrown by {@link ModuleInstallStore.create} when another install of the module still has access to Helpthread (migration 052's partial unique index). */
+export class ModuleAlreadyInstalledError extends Error {
+  constructor(moduleSlug: string) {
+    super(`module-installs: '${moduleSlug}' already has a live install`)
+    this.name = 'ModuleAlreadyInstalledError'
+  }
+}
 
 /** Persistence for `module_installs` / `module_install_events`. See the module doc for the compare-and-swap and append-only-audit contracts. */
 export interface ModuleInstallStore {
@@ -298,11 +320,21 @@ export interface ModuleInstallStore {
    *
    * `actorAgentId`, if given, is recorded on the row's initial
    * (`fromState: null`) event.
+   *
+   * Throws {@link ModuleAlreadyInstalledError} if a different live install
+   * of the same module exists. That aborts `tx`, when given.
    */
-  create(input: NewModuleInstall, actorAgentId?: string | null): Promise<ModuleInstallRecord>
+  create(
+    input: NewModuleInstall,
+    actorAgentId?: string | null,
+    tx?: Queryable,
+  ): Promise<ModuleInstallRecord>
 
   /** Look up an install by id. `null` if no row has that id. */
   get(id: string): Promise<ModuleInstallRecord | null>
+
+  /** Every install, newest first, including failed and removed ones. */
+  list(tx?: Queryable): Promise<ModuleInstallRecord[]>
 
   /**
    * Atomically move `installId` from `fromState` to `toState`, fenced on
@@ -321,6 +353,25 @@ export interface ModuleInstallStore {
     fenceToken: string,
     options?: TransitionOptions,
   ): Promise<TransitionResult>
+
+  /**
+   * Create this install's Assistant, or give the existing one this token hash
+   * and turn it on. Fenced on `fenceToken` in the same statement: `false` means
+   * another worker has taken over and nothing was written, so a worker that lost
+   * the install can't give a removed module its access back.
+   */
+  provisionAssistant(
+    installId: string,
+    fenceToken: string,
+    assistant: { id: string; name: string; tokenHash: string },
+  ): Promise<boolean>
+
+  /**
+   * Record that this install's Assistant and webhook are off, which frees its
+   * module for another install (migration 052). Fenced on `fenceToken`:
+   * `false` means another worker has taken over. Safe to repeat.
+   */
+  markAccessEnded(installId: string, fenceToken: string): Promise<boolean>
 
   /** Every event for `installId`, oldest first — the full audit trail migration 030's `module_install_events` table exists to hold. */
   listEvents(installId: string): Promise<ModuleInstallEvent[]>
@@ -472,8 +523,8 @@ function toEventRecord(row: ModuleInstallEventRow): ModuleInstallEvent {
 /** Create a {@link ModuleInstallStore} backed by `db`. */
 export function createModuleInstallStore(db: Db): ModuleInstallStore {
   return {
-    async create(input, actorAgentId = null) {
-      return db.transaction(async (tx) => {
+    async create(input, actorAgentId = null, outerTx) {
+      const insert = async (tx: Queryable) => {
         const inserted = await tx.query<ModuleInstallRow>(
           `INSERT INTO module_installs (
              idempotency_key, module_slug, entitlement_id, domain, environment,
@@ -512,7 +563,21 @@ export function createModuleInstallStore(db: Db): ModuleInstallStore {
           [input.idempotencyKey],
         )
         return toInstallRecord(existing[0])
+      }
+      const created = outerTx === undefined ? db.transaction(insert) : insert(outerTx)
+      return created.catch((cause: { code?: unknown; message?: unknown }) => {
+        if (cause?.code === '23505' && String(cause.message).includes('module_installs_one_live')) {
+          throw new ModuleAlreadyInstalledError(input.moduleSlug)
+        }
+        throw cause
       })
+    },
+
+    async list(tx) {
+      const rows = await (tx ?? db).query<ModuleInstallRow>(
+        `SELECT ${INSTALL_COLUMNS} FROM module_installs ORDER BY created_at DESC, id`,
+      )
+      return rows.map(toInstallRecord)
     },
 
     async get(id) {
@@ -605,9 +670,23 @@ export function createModuleInstallStore(db: Db): ModuleInstallStore {
           ])
         }
 
+        if (options?.activateWebhookEndpointId !== undefined) {
+          const activated = await tx.query(
+            `UPDATE webhook_endpoints
+             SET status = 'active', consecutive_failures = 0, updated_at = now()
+             WHERE id = $1
+             RETURNING id`,
+            [options.activateWebhookEndpointId],
+          )
+          if (activated.length === 0) {
+            throw new WebhookEndpointMissingError(options.activateWebhookEndpointId)
+          }
+        }
+
+        // The Agent who asked may have been deleted before the queue got here.
         await tx.query(
           `INSERT INTO module_install_events (install_id, from_state, to_state, actor_agent_id, detail)
-           VALUES ($1, $2, $3, $4, $5)`,
+           VALUES ($1, $2, $3, (SELECT id FROM agents WHERE id = $4), $5)`,
           [
             installId,
             fromState,
@@ -619,6 +698,32 @@ export function createModuleInstallStore(db: Db): ModuleInstallStore {
 
         return { ok: true, install: toInstallRecord(row) }
       })
+    },
+
+    async provisionAssistant(installId, fenceToken, assistant) {
+      // `FOR SHARE` makes a removal wait for this write, and then turn it off.
+      const rows = await db.query(
+        `WITH held AS (
+           SELECT module_slug FROM module_installs WHERE id = $1 AND lease_token = $2 FOR SHARE
+         )
+         INSERT INTO assistants (id, name, module, token_hash)
+         SELECT $3, $4, module_slug, $5 FROM held
+         ON CONFLICT (id) DO UPDATE
+           SET token_hash = EXCLUDED.token_hash, status = 'active', updated_at = now()
+         RETURNING id`,
+        [installId, fenceToken, assistant.id, assistant.name, assistant.tokenHash],
+      )
+      return rows.length > 0
+    },
+
+    async markAccessEnded(installId, fenceToken) {
+      const rows = await db.query(
+        `UPDATE module_installs SET access_ended_at = COALESCE(access_ended_at, now())
+         WHERE id = $1 AND lease_token = $2
+         RETURNING id`,
+        [installId, fenceToken],
+      )
+      return rows.length > 0
     },
 
     async listEvents(installId) {

@@ -16,6 +16,7 @@ import type { Keyring } from '../mail/reply-token.js'
 import type { VercelConnectionCheck } from '../modules/deploy/vercel-adapter.js'
 import type { AgentRecord } from '../store/agents.js'
 import { recordModuleAdminEvent } from '../store/module-admin-events.js'
+import type { ModuleInstallState } from '../store/module-installs.js'
 import {
   type LicenseDisplayInfo,
   MIN_LICENSE_KEY_LENGTH,
@@ -23,6 +24,7 @@ import {
 } from '../store/module-license.js'
 import type { VercelConnectionRecord, VercelConnectionStore } from '../store/vercel-connection.js'
 import type { WebAuthnStore } from '../store/webauthn.js'
+import type { ModuleInstallsApiDeps } from './module-installs.js'
 import { apiError, json, noContent } from './responses.js'
 
 /** Dependencies every handler in this module needs. */
@@ -30,6 +32,7 @@ export interface ModulesApiDeps {
   db: Db
   connections: VercelConnectionStore
   license: ModuleLicenseStore
+  installs: ModuleInstallsApiDeps
   stepUp: { store: Pick<WebAuthnStore, 'consumeStepUpToken'>; keyring: Keyring }
   /** Asks Vercel whether `token` can really reach `teamId`, before either is stored. */
   checkVercelConnection(input: { teamId: string; token: string }): Promise<VercelConnectionCheck>
@@ -43,9 +46,10 @@ export const MODULE_OPERATIONS = {
   removeLicense: 'modules.license.remove',
 } as const
 
-const UNAUTHORIZED = () => apiError(401, 'unauthorized', 'Missing or invalid Agent identity.')
-const ADMIN_REQUIRED = () => apiError(403, 'forbidden', 'Admin role required.')
-const STEP_UP_REQUIRED = () =>
+export const UNAUTHORIZED = () =>
+  apiError(401, 'unauthorized', 'Missing or invalid Agent identity.')
+export const ADMIN_REQUIRED = () => apiError(403, 'forbidden', 'Admin role required.')
+export const STEP_UP_REQUIRED = () =>
   apiError(401, 'step_up_required', 'Confirm it is you, then try again.')
 
 /** Vercel's team ids, e.g. `team_a1B2c3`. Team slugs are refused: a slug can be reassigned to another team. */
@@ -68,12 +72,14 @@ function validateCredential(raw: unknown, minLength: number): string | null {
 type Authorized = {
   agent: AgentRecord
   body: Record<string, unknown>
+  /** Unique to this one confirmation. */
+  stepUpNonce: string
   /** Spend the step-up token. Call right before the write: `false` means it was already used. */
   consumeStepUp(): Promise<boolean>
 }
 
 /** The checks every change shares: an admin, a JSON body, and a step-up token for `operation`. */
-async function authorizeChange(
+export async function authorizeChange(
   actingAgent: AgentRecord | null,
   request: Request,
   operation: string,
@@ -103,6 +109,7 @@ async function authorizeChange(
   return {
     agent: actingAgent,
     body,
+    stepUpNonce: stepUp.nonce,
     consumeStepUp: () => deps.stepUp.store.consumeStepUpToken(stepUp.nonce),
   }
 }
@@ -117,9 +124,9 @@ export async function isStillAdmin(tx: Queryable, agentId: string): Promise<bool
 }
 
 /**
- * Changes of hosting take turns: whoever holds this until its `tx` ends sees
- * everything the one before it did. Locking the connection's row wouldn't do,
- * because replacing the connection makes a new row.
+ * Changes of hosting and new installs take turns: whoever holds this until its
+ * `tx` ends sees everything the one before it did. Locking the connection's row
+ * wouldn't do, because replacing the connection makes a new row.
  */
 export async function takeHostingTurn(tx: Queryable): Promise<void> {
   await tx.query("SELECT pg_advisory_xact_lock(hashtext('helpthread:module-hosting'))")
@@ -166,6 +173,44 @@ export async function handleGetModuleSetup(
   })
 }
 
+/**
+ * States the hosting connection may change in: running, finished, or being
+ * cleaned up. Clean-up looks up the current connection itself, and one stuck on
+ * an expired token can only finish once that token is replaced.
+ */
+const SETTLED_STATES: ReadonlySet<ModuleInstallState> = new Set([
+  'active',
+  'build_failed',
+  'verification_failed',
+  'cleanup_pending',
+  'cleanup_required',
+  'abandoned',
+])
+
+/** An install in progress uses the connection it started with, so taking that away would break it. */
+async function refuseWhileInstalling(
+  deps: ModulesApiDeps,
+  tx?: Queryable,
+): Promise<Response | null> {
+  const installs = await deps.installs.store.list(tx)
+  return installs.every((install) => SETTLED_STATES.has(install.state))
+    ? null
+    : apiError(
+        409,
+        'install_in_progress',
+        'A module is being installed. Wait for it to finish, or cancel it, first.',
+      )
+}
+
+/** The current connection, which no install can start on before `tx` ends, or the refusal if one already has. */
+async function lockConnection(
+  tx: Queryable,
+  deps: ModulesApiDeps,
+): Promise<VercelConnectionRecord | null | Response> {
+  await takeHostingTurn(tx)
+  return (await refuseWhileInstalling(deps, tx)) ?? deps.connections.getActive(tx)
+}
+
 // --- /api/v1/modules/hosting ----------------------------------------------
 
 /** `PUT /api/v1/modules/hosting`: connect a Vercel team, replacing any current connection. Body: `teamId`, `token`, `stepUpToken`. */
@@ -187,6 +232,8 @@ export async function handlePutModuleHosting(
     )
   }
 
+  const busy = await refuseWhileInstalling(deps)
+  if (busy !== null) return busy
   const check = await deps.checkVercelConnection({ teamId, token })
   if (check === 'rejected') {
     return apiError(400, 'hosting_rejected', 'Vercel did not accept this token for this team.')
@@ -199,9 +246,9 @@ export async function handlePutModuleHosting(
   const tokenFingerprint = fingerprintOfToken(token)
   const connection = await deps.db.transaction(async (tx) => {
     // Asking Vercel can take a while. The admin may have lost the role meanwhile.
-    if (!(await isStillAdmin(tx, auth.agent.id))) return null
-    await takeHostingTurn(tx)
-    const current = await deps.connections.getActive(tx)
+    if (!(await isStillAdmin(tx, auth.agent.id))) return ADMIN_REQUIRED()
+    const current = await lockConnection(tx, deps)
+    if (current instanceof Response) return current
     if (current !== null) await deps.connections.revoke(current.id, tx)
     const created = await deps.connections.connect(
       { teamId, token, tokenFingerprint, connectedByAgentId: auth.agent.id },
@@ -214,7 +261,7 @@ export async function handlePutModuleHosting(
     })
     return created
   })
-  if (connection === null) return ADMIN_REQUIRED()
+  if (connection instanceof Response) return connection
   return json(200, { hosting: toHostingJson(connection) })
 }
 
@@ -231,12 +278,14 @@ export async function handleDeleteModuleHosting(
     deps,
   )
   if (auth instanceof Response) return auth
+  const busy = await refuseWhileInstalling(deps)
+  if (busy !== null) return busy
   if (!(await auth.consumeStepUp())) return STEP_UP_REQUIRED()
 
   const refusal = await deps.db.transaction(async (tx) => {
     if (!(await isStillAdmin(tx, auth.agent.id))) return ADMIN_REQUIRED()
-    await takeHostingTurn(tx)
-    const current = await deps.connections.getActive(tx)
+    const current = await lockConnection(tx, deps)
+    if (current instanceof Response) return current
     // `false`: another admin disconnected it first, and that is already recorded.
     if (current === null || !(await deps.connections.revoke(current.id, tx))) return null
     await recordModuleAdminEvent(tx, {

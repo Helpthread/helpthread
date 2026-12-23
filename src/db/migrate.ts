@@ -2257,6 +2257,20 @@ ALTER TABLE module_admin_events ENABLE ROW LEVEL SECURITY;
 `
 
 /**
+ * Migration 052 — at most one install per module that Helpthread still trusts,
+ * so two admins (or two clicks) can't leave two copies answering the same
+ * events. `access_ended_at` is set once an install's Assistant and webhook are
+ * off, which is what frees the module for another install: a state can't say
+ * that, because `cleanup_pending` covers both before and after. Safe on
+ * existing data: nothing could create an install before this release.
+ */
+const MIGRATION_052_MODULE_INSTALLS_ONE_LIVE = `
+ALTER TABLE module_installs ADD COLUMN access_ended_at timestamptz;
+CREATE UNIQUE INDEX module_installs_one_live ON module_installs (module_slug)
+  WHERE access_ended_at IS NULL;
+`
+
+/**
  * Every migration, in the order they must apply. `id` is the sole ordering
  * key (ascending) — array position is not relied upon, so re-sorting this
  * array by accident is harmless. Exported (read-only) so
@@ -2445,6 +2459,11 @@ export const MIGRATIONS: readonly Migration[] = [
     id: 51,
     name: 'module_setup',
     sql: MIGRATION_051_MODULE_SETUP,
+  },
+  {
+    id: 52,
+    name: 'module_installs_one_live',
+    sql: MIGRATION_052_MODULE_INSTALLS_ONE_LIVE,
   },
 ]
 

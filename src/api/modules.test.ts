@@ -9,12 +9,16 @@ import { createPasswordAuthProvider } from '../auth/password-provider.js'
 import { createPgliteDb, type Db } from '../db/client.js'
 import { migrate } from '../db/migrate.js'
 import type { Keyring } from '../mail/reply-token.js'
+import type { CatalogFeedResult } from '../modules/catalog/marketplace-client.js'
 import type { VercelConnectionCheck } from '../modules/deploy/vercel-adapter.js'
+import { createModuleInstallHandler, type ModuleInstallJob } from '../modules/install/installer.js'
+import type { ReleaseDetails } from '../modules/install/release.js'
 import type { EmailSender } from '../providers/index.js'
 import { createAgentStore } from '../store/agents.js'
 import { createAssistantStore } from '../store/assistants.js'
 import { createConversationStore } from '../store/conversations.js'
 import { createMailboxStore } from '../store/mailboxes.js'
+import { createModuleInstallStore } from '../store/module-installs.js'
 import { createModuleLicenseDecryptor, createModuleLicenseStore } from '../store/module-license.js'
 import { createSavedReplyStore } from '../store/saved-replies.js'
 import { createVercelConnectionStore } from '../store/vercel-connection.js'
@@ -29,6 +33,40 @@ const VERCEL_KEY = Buffer.alloc(32, 1)
 const LICENSE_KEY = Buffer.alloc(32, 2)
 const HOSTING = { teamId: 'team_abc123', token: 'vercel-token-SECRET-one' }
 const LICENSE = 'htl_SECRET_license_x7Qp'
+const SETTINGS_KEY = Buffer.alloc(32, 4)
+const RELEASE = '/modules/catalog/draft-assistant/releases/0.4.0'
+const INSTALL_OPERATION = 'modules.install:draft-assistant@0.4.0'
+const DETAILS: ReleaseDetails = {
+  ok: true,
+  manifest: { artifactSha256: 'abc', keyId: 'k' },
+  config: {
+    schemaVersion: 1,
+    module: 'draft-assistant',
+    env: [
+      {
+        name: 'WEBHOOK_SIGNING_SECRET',
+        required: true,
+        sensitive: true,
+        owner: 'engine-managed',
+        description: 'minted',
+      },
+      {
+        name: 'AI_KEY',
+        required: true,
+        sensitive: true,
+        owner: 'operator-managed',
+        description: 'AI key',
+      },
+      {
+        name: 'TONE',
+        required: false,
+        sensitive: false,
+        owner: 'operator-managed',
+        description: 'Tone',
+      },
+    ],
+  },
+}
 
 describe('Module setup API', () => {
   let db: Db | undefined
@@ -49,6 +87,18 @@ describe('Module setup API', () => {
     const connections = createVercelConnectionStore(database, VERCEL_KEY)
     const consumeStepUpToken = vi.fn(webAuthnStore.consumeStepUpToken)
     const checkVercelConnection = vi.fn(async (): Promise<VercelConnectionCheck> => 'ok')
+    const fetchCatalog = vi.fn(
+      async (): Promise<CatalogFeedResult> => ({
+        ok: true,
+        feed: { generatedAt: '', modules: [] },
+      }),
+    )
+    const loadRelease = vi.fn(async (): Promise<ReleaseDetails> => DETAILS)
+    const installs = createModuleInstallStore(database)
+    const jobs: ModuleInstallJob[] = []
+    const enqueueJob = vi.fn(async (job: ModuleInstallJob) => {
+      jobs.push(job)
+    })
     const sender: EmailSender = { maxSendMs: 30_000, send: async () => ({}) }
     const api = createInboxApi({
       store: createConversationStore(database),
@@ -84,6 +134,14 @@ describe('Module setup API', () => {
               db: database,
               connections,
               license: createModuleLicenseStore(database, LICENSE_KEY),
+              installs: {
+                store: installs,
+                enqueueJob,
+                fetchCatalog,
+                loadRelease,
+                settingsKey: SETTINGS_KEY,
+                domain: 'help.example.test',
+              },
               stepUp: { store: { consumeStepUpToken }, keyring: KEYRING },
               checkVercelConnection,
             },
@@ -140,6 +198,11 @@ describe('Module setup API', () => {
       connections,
       consumeStepUpToken,
       checkVercelConnection,
+      fetchCatalog,
+      loadRelease,
+      installs,
+      jobs,
+      enqueueJob,
       createAgent,
       call,
       stepUp,
@@ -343,6 +406,12 @@ describe('Module setup API', () => {
       ['DELETE', '/modules/hosting'],
       ['PUT', '/modules/license'],
       ['DELETE', '/modules/license'],
+      ['GET', '/modules/catalog'],
+      ['GET', RELEASE],
+      ['POST', `${RELEASE}/install`],
+      ['GET', '/modules/installs'],
+      ['GET', '/modules/installs/x'],
+      ['DELETE', '/modules/installs/x'],
     ]) {
       const body = method === 'GET' ? undefined : {}
       expect((await t.call(method, path, body, agent)).status).toBe(403)
@@ -381,5 +450,334 @@ describe('Module setup API', () => {
       license: null,
     })
     expect((await t.call('PUT', '/modules/hosting', {})).status).toBe(404)
+    expect((await t.call('GET', '/modules/installs')).status).toBe(404)
+  })
+
+  // --- installing ------------------------------------------------------------
+
+  /** Hosting and a license key connected, ready to install. */
+  async function ready() {
+    const t = await setup()
+    await t.call('PUT', '/modules/hosting', {
+      ...HOSTING,
+      stepUpToken: await t.stepUp('modules.hosting.connect'),
+    })
+    await t.call('PUT', '/modules/license', {
+      licenseKey: LICENSE,
+      stepUpToken: await t.stepUp('modules.license.set'),
+    })
+    const install = async (body: object = { settings: { AI_KEY: 'sk-SECRET' } }) =>
+      t.call('POST', `${RELEASE}/install`, {
+        ...body,
+        stepUpToken: await t.stepUp(INSTALL_OPERATION),
+      })
+    /** Run the queued job through the real installer, with hosting faked to delete projects only. */
+    const deleteProject = vi.fn(async () => {})
+    const runJob = async () => {
+      const handler = createModuleInstallHandler({
+        installs: t.installs,
+        connections: t.connections,
+        assistants: createAssistantStore(t.db),
+        webhookEndpoints: createWebhookEndpointStore(t.db, Buffer.alloc(32, 3)),
+        createDeployProvider: () => ({ deleteProject }),
+        encryptionKey: SETTINGS_KEY,
+      } as unknown as Parameters<typeof createModuleInstallHandler>[0])
+      return handler({
+        id: 'm',
+        topic: 't',
+        payload: t.jobs.pop() as ModuleInstallJob,
+        attempts: 1,
+        enqueuedAt: new Date(),
+      })
+    }
+    return { ...t, install, runJob, deleteProject }
+  }
+
+  it('lists the catalog, dropping malformed entries and unsafe links', async () => {
+    const t = await setup()
+    const entry = {
+      slug: 'draft-assistant',
+      name: 'Draft Assistant',
+      summary: 'Drafts',
+      cluster: 'AI',
+      latestVersion: '0.4.0',
+      priceUsd: 249,
+      billingInterval: 'year',
+      docsUrl: 'javascript:alert(1)',
+      changelogUrl: 'https://example.test/changes',
+      versions: [],
+    }
+    t.fetchCatalog.mockResolvedValueOnce({
+      ok: true,
+      feed: { generatedAt: '', modules: [entry, null as never, { ...entry, slug: '../x' }] },
+    })
+    const { json } = await t.call('GET', '/modules/catalog')
+    expect(json.modules).toEqual([
+      {
+        slug: 'draft-assistant',
+        name: 'Draft Assistant',
+        summary: 'Drafts',
+        category: 'AI',
+        latestVersion: '0.4.0',
+        priceUsd: 249,
+        billingInterval: 'year',
+        docsUrl: null,
+        changelogUrl: 'https://example.test/changes',
+      },
+    ])
+
+    t.fetchCatalog.mockResolvedValueOnce({ ok: false, code: 'network-error', message: 'x' })
+    expect((await t.call('GET', '/modules/catalog')).status).toBe(502)
+  })
+
+  it('tells the admin which settings a release needs, but not the ones the engine fills in', async () => {
+    const t = await ready()
+    const { json } = await t.call('GET', RELEASE)
+    expect(json).toEqual({
+      module: 'draft-assistant',
+      version: '0.4.0',
+      canTriage: false,
+      settings: [
+        { name: 'AI_KEY', required: true, sensitive: true, description: 'AI key' },
+        { name: 'TONE', required: false, sensitive: false, description: 'Tone' },
+      ],
+    })
+    t.loadRelease.mockResolvedValueOnce({ ok: false, code: 'http-error' })
+    expect((await t.call('GET', RELEASE)).json.error.code).toBe('release_refused')
+    t.loadRelease.mockResolvedValueOnce({ ok: false, code: 'bad-signature' })
+    expect((await t.call('GET', RELEASE)).json.error.code).toBe('release_unusable')
+  })
+
+  it('starts one install per module, keeping the settings out of the queue in the clear', async () => {
+    const t = await ready()
+    const started = await t.install()
+    expect(started.status).toBe(202)
+    expect(started.json.install).toMatchObject({
+      module: 'draft-assistant',
+      version: '0.4.0',
+      status: 'installing',
+      step: 'planned',
+    })
+    expect(t.jobs).toHaveLength(1)
+    expect(JSON.stringify(t.jobs)).not.toContain('SECRET')
+    expect(await t.installs.get(started.json.install.id)).toMatchObject({
+      artifactDigest: 'abc',
+      manifestKeyId: 'k',
+      domain: 'help.example.test',
+    })
+
+    const second = await t.install()
+    expect([second.status, second.json.error.code]).toEqual([409, 'already_installed'])
+    expect(t.jobs).toHaveLength(1)
+
+    // Its hosting connection can't be pulled out from under it.
+    const disconnect = await t.call('DELETE', '/modules/hosting', {
+      stepUpToken: await t.stepUp('modules.hosting.disconnect'),
+    })
+    expect([disconnect.status, disconnect.json.error.code]).toEqual([409, 'install_in_progress'])
+  })
+
+  it('refuses an install that is missing something', async () => {
+    const bare = await setup()
+    const attempt = async (t: Pick<typeof bare, 'call' | 'stepUp'>, body: object) => {
+      const stepUpToken = await t.stepUp(INSTALL_OPERATION)
+      const res = await t.call('POST', `${RELEASE}/install`, { ...body, stepUpToken })
+      return res.json.error.code
+    }
+    expect(await attempt(bare, {})).toBe('hosting_required')
+    await bare.db.close()
+
+    const t = await ready()
+    for (const settings of [
+      undefined,
+      'AI_KEY',
+      { AI_KEY: ' ' },
+      { AI_KEY: 1 },
+      { AI_KEY: 'x', WEBHOOK_SIGNING_SECRET: 'x' },
+    ]) {
+      expect(await attempt(t, { settings })).toBe('validation_failed')
+    }
+    if (!DETAILS.ok) throw new Error('unreachable')
+    t.loadRelease.mockResolvedValueOnce({
+      ...DETAILS,
+      config: { ...DETAILS.config, canTriage: true },
+    })
+    expect(await attempt(t, { settings: { AI_KEY: 'x' } })).toBe('triage_consent_required')
+    const wrongRelease = await t.call('POST', `${RELEASE}/install`, {
+      settings: { AI_KEY: 'x' },
+      stepUpToken: await t.stepUp('modules.install:draft-assistant@0.3.0'),
+    })
+    expect(wrongRelease.json.error.code).toBe('step_up_required')
+    expect(t.jobs).toHaveLength(0)
+    expect(await t.installs.list()).toHaveLength(0)
+  })
+
+  it('removes an install, records who asked, and lets the module be installed again', async () => {
+    const t = await ready()
+    const { id } = (await t.install()).json.install
+    t.jobs.pop()
+
+    const remove = async () =>
+      t.call('DELETE', `/modules/installs/${id}`, {
+        stepUpToken: await t.stepUp(`modules.remove:${id}`),
+      })
+    expect((await remove()).status).toBe(202)
+    expect(await t.runJob()).toEqual({ kind: 'ack' })
+
+    const { json } = await t.call('GET', `/modules/installs/${id}`)
+    expect(json.install).toMatchObject({ status: 'removed', projectLeftBehind: false })
+    expect(json.events.map((e: { step: string }) => e.step)).toEqual([
+      'planned',
+      'cleanup_pending',
+      'abandoned',
+    ])
+    expect(json.events[1]).toMatchObject({ reason: 'removed_by_admin', agentId: t.admin })
+
+    expect((await remove()).status).toBe(202)
+    expect(await t.runJob()).toEqual({ kind: 'ack' })
+    expect((await t.install()).status).toBe(202)
+    const list = (await t.call('GET', '/modules/installs')).json.installs
+    expect(list.map((i: { status: string }) => i.status)).toEqual(['installing', 'removed'])
+  })
+
+  it('starts nothing if the admin or the hosting changed while the release was being fetched', async () => {
+    const t = await ready()
+    t.loadRelease.mockImplementationOnce(async () => {
+      await t.call('PUT', '/modules/hosting', {
+        ...HOSTING,
+        token: 'vercel-token-SECRET-new',
+        stepUpToken: await t.stepUp('modules.hosting.connect'),
+      })
+      return DETAILS
+    })
+    expect((await t.install()).json.error.code).toBe('hosting_required')
+
+    t.loadRelease.mockImplementationOnce(async () => {
+      await t.db.query("UPDATE agents SET role = 'agent' WHERE id = $1", [t.admin])
+      return DETAILS
+    })
+    expect((await t.install()).status).toBe(403)
+    expect(t.jobs).toHaveLength(0)
+    expect(await t.installs.list()).toHaveLength(0)
+  })
+
+  it('does not replace hosting under an install that started while Vercel was being asked', async () => {
+    const t = await ready()
+    const before = await t.connections.getActive()
+    t.checkVercelConnection.mockImplementationOnce(async () => {
+      expect((await t.install()).status).toBe(202)
+      return 'ok'
+    })
+    const replaced = await t.call('PUT', '/modules/hosting', {
+      ...HOSTING,
+      stepUpToken: await t.stepUp('modules.hosting.connect'),
+    })
+    expect([replaced.status, replaced.json.error.code]).toEqual([409, 'install_in_progress'])
+    expect((await t.connections.getActive())?.id).toBe(before?.id)
+  })
+
+  it('leaves no install behind when its job cannot be queued', async () => {
+    const t = await ready()
+    t.enqueueJob.mockRejectedValueOnce(new Error('queue down'))
+    await t.install().catch(() => {})
+    expect(await t.installs.list()).toHaveLength(0)
+    expect((await t.install()).status).toBe(202)
+  })
+
+  it('finishes a removal whose requester has since been deleted', async () => {
+    const t = await ready()
+    const { id } = (await t.install()).json.install
+    t.jobs.pop()
+    const other = await t.createAgent('other@example.test', 'admin')
+    const asked = await t.call(
+      'DELETE',
+      `/modules/installs/${id}`,
+      { stepUpToken: await t.stepUp(`modules.remove:${id}`, other) },
+      other,
+    )
+    expect(asked.status).toBe(202)
+    await t.db.query('DELETE FROM agents WHERE id = $1', [other])
+    expect(await t.runJob()).toEqual({ kind: 'ack' })
+    const { json } = await t.call('GET', `/modules/installs/${id}`)
+    expect(json.install.status).toBe('removed')
+    expect(json.events[1]).toMatchObject({ reason: 'removed_by_admin', agentId: null })
+  })
+
+  it('frees the module once its access is off, even while its project is still being deleted', async () => {
+    const t = await ready()
+    const { id } = (await t.install()).json.install
+    t.jobs.pop()
+    await t.db.query(
+      "UPDATE module_installs SET state = 'active', remote_project_id = 'prj_1' WHERE id = $1",
+      [id],
+    )
+    const remove = async () => {
+      await t.call('DELETE', `/modules/installs/${id}`, {
+        stepUpToken: await t.stepUp(`modules.remove:${id}`),
+      })
+      return t.runJob()
+    }
+    t.deleteProject.mockRejectedValueOnce(new Error('HTTP 500'))
+    expect((await remove())?.kind).toBe('retry')
+    expect((await t.install()).status).toBe(202)
+    t.jobs.pop()
+    expect(await remove()).toEqual({ kind: 'ack' })
+    const list = (await t.call('GET', '/modules/installs')).json.installs
+    expect(list.map((i: { status: string }) => i.status)).toEqual(['installing', 'removed'])
+  })
+
+  it.each([
+    ['the same team, even with a new token', 'team_abc123', false],
+    ['a different team', 'team_other', true],
+  ])('handles its Vercel project when hosting is now %s', async (_name, teamId, leftBehind) => {
+    const t = await ready()
+    const { id } = (await t.install()).json.install
+    t.jobs.pop()
+    await t.db.query(
+      "UPDATE module_installs SET state = 'active', remote_project_id = 'prj_1' WHERE id = $1",
+      [id],
+    )
+    const replaced = await t.call('PUT', '/modules/hosting', {
+      teamId,
+      token: 'vercel-token-SECRET-new',
+      stepUpToken: await t.stepUp('modules.hosting.connect'),
+    })
+    expect(replaced.status).toBe(200)
+    await t.call('DELETE', `/modules/installs/${id}`, {
+      stepUpToken: await t.stepUp(`modules.remove:${id}`),
+    })
+    await t.runJob()
+
+    const { json } = await t.call('GET', `/modules/installs/${id}`)
+    expect(json.install).toMatchObject({ status: 'removed', projectLeftBehind: leftBehind })
+    expect(t.deleteProject).toHaveBeenCalledTimes(leftBehind ? 0 : 1)
+  })
+
+  it('lets a new token finish a removal that the old token could not', async () => {
+    const t = await ready()
+    const { id } = (await t.install()).json.install
+    t.jobs.pop()
+    await t.db.query(
+      "UPDATE module_installs SET state = 'active', remote_project_id = 'prj_1' WHERE id = $1",
+      [id],
+    )
+    const remove = async () => {
+      await t.call('DELETE', `/modules/installs/${id}`, {
+        stepUpToken: await t.stepUp(`modules.remove:${id}`),
+      })
+      return t.runJob()
+    }
+    t.deleteProject.mockRejectedValueOnce(new Error('HTTP 403'))
+    expect((await remove())?.kind).toBe('retry')
+
+    const replaced = await t.call('PUT', '/modules/hosting', {
+      teamId: 'team_abc123',
+      token: 'vercel-token-SECRET-new',
+      stepUpToken: await t.stepUp('modules.hosting.connect'),
+    })
+    expect(replaced.status).toBe(200)
+    expect(await remove()).toEqual({ kind: 'ack' })
+    const { json } = await t.call('GET', `/modules/installs/${id}`)
+    expect(json.install).toMatchObject({ status: 'removed', projectLeftBehind: false })
   })
 })

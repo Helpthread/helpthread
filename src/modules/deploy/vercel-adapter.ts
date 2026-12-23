@@ -730,7 +730,8 @@ export function createVercelDeployProvider(config: VercelAdapterConfig): DeployP
         'DELETE',
         `/v9/projects/${encodeURIComponent(input.projectId)}`,
       )
-      if (!ok) throw apiError('deleteProject', status, text)
+      // Already gone is what the caller wanted, and lets a retry finish.
+      if (!ok && status !== 404) throw apiError('deleteProject', status, text)
     },
   }
 }

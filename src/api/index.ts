@@ -104,6 +104,14 @@ import {
   type ImapConnectDeps,
 } from './imap-connect.js'
 import {
+  handleGetModuleCatalog,
+  handleGetModuleInstall,
+  handleGetModuleRelease,
+  handleInstallModule,
+  handleListModuleInstalls,
+  handleRemoveModuleInstall,
+} from './module-installs.js'
+import {
   handleDeleteModuleHosting,
   handleDeleteModuleLicense,
   handleGetModuleSetup,
@@ -1010,6 +1018,60 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
         case 'modules-license-delete':
           return deps.modules !== undefined
             ? await handleDeleteModuleLicense(
+                await resolveActingAgent(request, deps.agents.store),
+                request,
+                deps.modules,
+              )
+            : apiError(404, 'not_found', 'No such route.')
+
+        case 'modules-catalog':
+          return deps.modules !== undefined
+            ? await handleGetModuleCatalog(
+                await resolveActingAgent(request, deps.agents.store),
+                deps.modules,
+              )
+            : apiError(404, 'not_found', 'No such route.')
+
+        case 'modules-release':
+          return deps.modules !== undefined
+            ? await handleGetModuleRelease(
+                route,
+                await resolveActingAgent(request, deps.agents.store),
+                deps.modules,
+              )
+            : apiError(404, 'not_found', 'No such route.')
+
+        case 'modules-release-install':
+          return deps.modules !== undefined
+            ? await handleInstallModule(
+                route,
+                await resolveActingAgent(request, deps.agents.store),
+                request,
+                deps.modules,
+              )
+            : apiError(404, 'not_found', 'No such route.')
+
+        case 'modules-installs-list':
+          return deps.modules !== undefined
+            ? await handleListModuleInstalls(
+                await resolveActingAgent(request, deps.agents.store),
+                deps.modules,
+              )
+            : apiError(404, 'not_found', 'No such route.')
+
+        case 'modules-install-get':
+          return deps.modules !== undefined
+            ? await handleGetModuleInstall(
+                route.id,
+                await resolveActingAgent(request, deps.agents.store),
+                deps.modules,
+              )
+            : apiError(404, 'not_found', 'No such route.')
+
+        case 'modules-install-remove':
+          return deps.modules !== undefined
+            ? await handleRemoveModuleInstall(
+                route.id,
                 await resolveActingAgent(request, deps.agents.store),
                 request,
                 deps.modules,

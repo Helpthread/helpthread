@@ -134,11 +134,12 @@ import type {
   QueueMessageHandler,
 } from '../../providers/queue.js'
 import type { AssistantStore } from '../../store/assistants.js'
-import type {
-  ModuleInstallRecord,
-  ModuleInstallState,
-  ModuleInstallStore,
-  TransitionResult,
+import {
+  type ModuleInstallRecord,
+  type ModuleInstallState,
+  type ModuleInstallStore,
+  type TransitionResult,
+  WebhookEndpointMissingError,
 } from '../../store/module-installs.js'
 import { decrypt, encrypt } from '../../store/token-crypto.js'
 import type { VercelConnectionStore } from '../../store/vercel-connection.js'
@@ -158,6 +159,9 @@ import { type VerifyEndpointPossessionDeps, verifyEndpointPossession } from './c
 export interface ModuleInstallJob {
   installId: string
   /**
+   * From {@link encryptSettings}. A queue row is ordinary database content, so
+   * the third-party keys an operator types in are never put there in the clear.
+   *
    * Operator-typed values for this module's `operator-managed`
    * `module.config.json` env vars (`../artifact/module-config.ts`), keyed
    * by var name — supplied by whatever admin flow enqueued this job
@@ -167,7 +171,9 @@ export interface ModuleInstallJob {
    * on an UPDATE is treated as drift and refuses the job (see
    * {@link stepCheckConfigDrift}).
    */
-  operatorEnvVars: Record<string, string>
+  settingsCiphertext: string
+  /** Set when an admin asked to remove this install, whatever state it is in: which Agent. See {@link stepRemove}. */
+  removedByAgentId?: string
   /** `true` when the admin agreed to let this module change tags and status. A module that declares it needs that is refused without it. */
   allowTriage?: boolean
   /**
@@ -190,6 +196,18 @@ export interface ModuleInstallJob {
    * same way and for the same reason as {@link buildPollAttempts}.
    */
   challengeAttempts?: number
+}
+
+/** The queue topic {@link createModuleInstallHandler} is registered under. */
+export const MODULE_INSTALL_TOPIC = 'module.install'
+
+/** Encrypt operator-typed settings for {@link ModuleInstallJob.settingsCiphertext}, with the handler's own `encryptionKey`. */
+export function encryptSettings(settings: Record<string, string>, key: Buffer): string {
+  return Buffer.from(encrypt(JSON.stringify(settings), key)).toString('base64')
+}
+
+function decryptSettings(job: ModuleInstallJob, key: Buffer): Record<string, string> {
+  return JSON.parse(decrypt(Buffer.from(job.settingsCiphertext, 'base64'), key))
 }
 
 // --- dependencies --------------------------------------------------------
@@ -247,7 +265,7 @@ export interface ModuleInstallerDeps {
   webhookEndpoints: WebhookEndpointStore
   catalog: InstallCatalogClient
   /** Build a `DeployProvider` bound to one connection's team + decrypted token. Production wires this to `../deploy/vercel-adapter.ts`'s `createVercelDeployProvider`; tests supply a fake. Called once per invocation, never cached across installs — see `../deploy/vercel-adapter.ts`'s own team-binding discipline, which this respects by never reusing a provider instance across a different `teamId`. */
-  createDeployProvider(input: { teamId: string; token: string }): DeployProvider
+  createDeployProvider: (input: { teamId: string; token: string }) => DeployProvider
   /** Overrides artifact extraction — see {@link ExtractArtifactFn}. Defaults to {@link defaultExtractArtifact}. */
   extractArtifact?: ExtractArtifactFn
   /** Overrides token minting — tests only; production always uses `../../auth/assistant-token.ts`'s real `mintAssistantToken`. */
@@ -582,23 +600,27 @@ async function revokeIssuedCredentials(
   await deps.assistants.patch(assistantId, { status: 'disabled' })
 }
 
+/** The webhook endpoint {@link stepBootstrapPending} recorded for `installId`, read off the one event that ever records it. `undefined` if the install never got that far. */
+async function loadWebhookEndpointId(
+  installs: ModuleInstallStore,
+  installId: string,
+): Promise<string | undefined> {
+  const events = await installs.listEvents(installId)
+  const event = [...events].reverse().find((e) => e.toState === 'endpoint_verified')
+  return (event?.detail as { webhookEndpointId?: string } | undefined)?.webhookEndpointId
+}
+
 /**
- * Disable the webhook endpoint {@link stepBootstrapPending} recorded for
- * `installId`, if any — the requirement that a failed install never leaves
- * a live endpoint receiving real customer events. Reads the
- * `webhookEndpointId` off the `endpoint_verified` audit event (the one
- * place it is ever recorded); a no-op if that event doesn't exist (the
- * install never got that far). Propagates a genuine failure exactly like
+ * Disable the webhook endpoint recorded for `installId`, if any — the
+ * requirement that a failed install never leaves a live endpoint receiving
+ * real customer events. Propagates a genuine failure exactly like
  * {@link revokeIssuedCredentials} — see that function's doc.
  */
 async function disableRecordedEndpoint(
   deps: ModuleInstallerDeps,
   installId: string,
 ): Promise<void> {
-  const events = await deps.installs.listEvents(installId)
-  const event = [...events].reverse().find((e) => e.toState === 'endpoint_verified')
-  const webhookEndpointId = (event?.detail as { webhookEndpointId?: string } | undefined)
-    ?.webhookEndpointId
+  const webhookEndpointId = await loadWebhookEndpointId(deps.installs, installId)
   if (webhookEndpointId === undefined) return
   await deps.webhookEndpoints.patch(webhookEndpointId, { status: 'disabled' })
 }
@@ -634,6 +656,10 @@ export type InstallFailureReasonCode =
   | 'endpoint_challenge_failed'
   | 'webhook_url_collision'
   | 'invariant_violation'
+  | 'removed_by_admin'
+
+/** Where `cleanup_pending` can lead: a failure, or `abandoned` for an install an admin removed. */
+type CleanupTargetState = 'build_failed' | 'verification_failed' | 'cleanup_required' | 'abandoned'
 
 /**
  * Read back the reason-code/target-state a {@link failInstall} call
@@ -649,7 +675,7 @@ async function loadCleanupTarget(
   installId: string,
 ): Promise<{
   reasonCode: InstallFailureReasonCode
-  targetState: 'build_failed' | 'verification_failed' | 'cleanup_required'
+  targetState: CleanupTargetState
 }> {
   const events = await installs.listEvents(installId)
   const event = [...events].reverse().find((e) => e.toState === 'cleanup_pending')
@@ -660,7 +686,7 @@ async function loadCleanupTarget(
   }
   const detail = event.detail as {
     reasonCode: InstallFailureReasonCode
-    targetState: 'build_failed' | 'verification_failed' | 'cleanup_required'
+    targetState: CleanupTargetState
   }
   return detail
 }
@@ -693,9 +719,14 @@ async function finalizeCleanup(
 ): Promise<QueueHandlerResult> {
   const { reasonCode, targetState } = await loadCleanupTarget(deps.installs, install.id)
 
+  let projectDeleted: boolean | undefined
   try {
     await revokeIssuedCredentials(deps, install.id)
     await disableRecordedEndpoint(deps, install.id)
+    if (!(await deps.installs.markAccessEnded(install.id, install.leaseToken))) {
+      return { kind: 'ack' }
+    }
+    if (targetState === 'abandoned') projectDeleted = await deleteRemoteProject(deps, install)
   } catch {
     // Release before retrying. The handler's outer `finally` releases with
     // the token it read at entry, which the `cleanup_pending` transition
@@ -717,7 +748,7 @@ async function finalizeCleanup(
     targetState,
     install.leaseToken,
     {
-      detail: { reasonCode },
+      detail: { reasonCode, projectDeleted },
       // The recovery need this row exists for is over the instant the
       // install is genuinely terminal — see migration 032's doc comment.
       deleteCredentialEscrow: true,
@@ -726,7 +757,58 @@ async function finalizeCleanup(
   if (result.ok) {
     await deps.installs.release(install.id, result.install.leaseToken).catch(() => {})
   }
-  return { kind: 'deadLetter', reason: reasonCode }
+  return targetState === 'abandoned' ? { kind: 'ack' } : { kind: 'deadLetter', reason: reasonCode }
+}
+
+/**
+ * Delete the hosting project of an install being removed. A replaced token for
+ * the same team still can. `false` when the operator has to look for it instead:
+ * that team is no longer connected, or the install stopped while creating its
+ * project, so there may be one whose id was never recorded. Deleting by name
+ * could hit a project that isn't this install's, and can't be undone.
+ */
+async function deleteRemoteProject(
+  deps: ModuleInstallerDeps,
+  install: ModuleInstallRecord,
+): Promise<boolean> {
+  if (install.remoteProjectId === null) {
+    const events = await deps.installs.listEvents(install.id)
+    return !events.some((event) => event.toState === 'credentials_issued')
+  }
+  const original = await deps.connections.get(install.vercelConnectionId)
+  const connection = await deps.connections.getActive()
+  if (connection === null || connection.teamId !== original?.teamId) return false
+  const token = await deps.connections.getToken(connection.id)
+  await deps
+    .createDeployProvider({ teamId: connection.teamId, token })
+    .deleteProject({ teamId: connection.teamId, projectId: install.remoteProjectId })
+  return true
+}
+
+/**
+ * Remove an install an admin no longer wants: cancel it if it is still in
+ * progress, uninstall it if it is active, tidy up if it failed. Goes through
+ * the same `cleanup_pending` state as a failure, so it is fenced and resumable
+ * the same way: the module loses its Assistant and webhook first, then its
+ * hosting project.
+ */
+async function stepRemove(
+  deps: ModuleInstallerDeps,
+  install: ModuleInstallRecord,
+  agentId: string,
+): Promise<QueueHandlerResult> {
+  const outcome = await tryTransition(
+    deps.installs,
+    install.id,
+    install.state,
+    'cleanup_pending',
+    install.leaseToken,
+    {
+      actorAgentId: agentId,
+      detail: { reasonCode: 'removed_by_admin', targetState: 'abandoned' },
+    },
+  )
+  return 'stop' in outcome ? outcome.stop : finalizeCleanup(deps, outcome.install)
 }
 
 /**
@@ -800,7 +882,7 @@ async function failInstall(
   // Hand the rest of the cleanup to a fresh job. This one may be on its last
   // attempt, and the module's access must still get turned off.
   await deps.enqueueInstallJob(
-    { installId: install.id, operatorEnvVars: {} },
+    { installId: install.id, settingsCiphertext: encryptSettings({}, deps.encryptionKey) },
     outcome.backoffSeconds ?? 0,
   )
   return { kind: 'ack' }
@@ -819,13 +901,14 @@ async function failInstall(
  * completing, or an ordinary re-run of an already-provisioned install) —
  * {@link deterministicAssistantId}'s doc explains why a repeat mint here
  * is always a ROTATE onto the same row, never a duplicate `create`.
+ * `false` means another worker has taken over, and nothing was written.
  */
 async function ensureAssistantMatchesCredentials(
   deps: ModuleInstallerDeps,
   install: ModuleInstallRecord,
   assistantId: string,
   assistantToken: string,
-): Promise<void> {
+): Promise<boolean> {
   const parsed = parseAssistantToken(assistantToken)
   if (parsed === null) {
     throw new Error(
@@ -833,53 +916,11 @@ async function ensureAssistantMatchesCredentials(
     )
   }
   const tokenHash = hashAssistantSecret(parsed.secret)
-  const existing = await deps.assistants.get(assistantId)
-  if (existing === null) {
-    await deps.assistants.create({
-      id: assistantId,
-      name: `module:${install.moduleSlug}`,
-      module: install.moduleSlug,
-      tokenHash,
-    })
-    return
-  }
-  await deps.assistants.updateTokenHash(assistantId, tokenHash)
-  if (existing.status !== 'active') {
-    await deps.assistants.patch(assistantId, { status: 'active' })
-  }
-}
-
-/**
- * Ensure the webhook endpoint {@link stepBootstrapPending} recorded for
- * `install` is `'active'` — called on EVERY entry into the
- * `endpoint_verified` state, BEFORE this state's own CAS to `active`
- * (mirroring {@link ensureAssistantMatchesCredentials}'s
- * reconcile-before-the-next-transition shape for `credentials_issued`).
- * Reads the id off the `endpoint_verified` event's own recorded detail —
- * never a local variable a possibly-crashed earlier attempt might have
- * held — so a fresh delivery re-entering this state after ANY crash (in
- * particular, between `stepBootstrapPending`'s CAS committing and this
- * promote running) reconciles exactly the same way a first-time pass
- * does. `WebhookEndpointStore.patch` is a plain idempotent `UPDATE`, so
- * repeating it on an already-`active` row is a no-op. Throws (a bug, not a
- * transient failure) if no `endpoint_verified` event is recorded — the
- * caller is only ever reached from that state, which cannot happen without
- * one.
- */
-async function ensureEndpointActive(
-  deps: ModuleInstallerDeps,
-  install: ModuleInstallRecord,
-): Promise<void> {
-  const events = await deps.installs.listEvents(install.id)
-  const event = [...events].reverse().find((e) => e.toState === 'endpoint_verified')
-  const webhookEndpointId = (event?.detail as { webhookEndpointId?: string } | undefined)
-    ?.webhookEndpointId
-  if (webhookEndpointId === undefined) {
-    throw new Error(
-      `installer: install ${install.id} reached endpoint_verified with no webhookEndpointId recorded — this is a bug, not a transient failure`,
-    )
-  }
-  await deps.webhookEndpoints.patch(webhookEndpointId, { status: 'active' })
+  return deps.installs.provisionAssistant(install.id, install.leaseToken, {
+    id: assistantId,
+    name: `module:${install.moduleSlug}`,
+    tokenHash,
+  })
 }
 
 // --- step: planned -> credentials_issued ------------------------------
@@ -1090,6 +1131,7 @@ async function stepArtifactUploaded(
     [ENV_WEBHOOK_SECRET]: credentials.webhookSecret,
   }
 
+  const settings = decryptSettings(job, deps.encryptionKey)
   const vars: { key: string; value: string; sensitive: boolean }[] = []
   const engineManagedVarNames: string[] = []
   for (const envVar of moduleConfig.env) {
@@ -1105,7 +1147,7 @@ async function stepArtifactUploaded(
       // the module's own config says about them.
       vars.push({ key: envVar.name, value, sensitive: true })
     } else {
-      const value = job.operatorEnvVars[envVar.name]
+      const value = settings[envVar.name]
       if (value === undefined) {
         if (envVar.required) {
           return {
@@ -1445,7 +1487,7 @@ async function stepBootstrapPending(
  * touched beyond this check — condition 7: "feed/license failures may
  * affect NEW installs only — never disable, degrade, or reconfigure a
  * RUNNING module"). Refuses outright, WITHOUT any remote call, if
- * `job.operatorEnvVars` supplies a key this install already recorded as
+ * the job's settings supply a key this install already recorded as
  * `engine-managed` at `artifact_uploaded` time — the schema-level statement
  * of "v1 rejects drift rather than silently reconciling" the ticket brief
  * asks for. A clean update (no drift) is acked as a no-op: this ticket's
@@ -1461,7 +1503,7 @@ async function stepCheckConfigDrift(
 ): Promise<QueueHandlerResult> {
   const engineManagedVarNames = await loadEngineManagedVarNames(deps.installs, install.id)
   if (engineManagedVarNames !== null) {
-    for (const key of Object.keys(job.operatorEnvVars)) {
+    for (const key of Object.keys(decryptSettings(job, deps.encryptionKey))) {
       if (engineManagedVarNames.has(key)) {
         return {
           kind: 'deadLetter',
@@ -1538,6 +1580,9 @@ export function createModuleInstallHandler(
     }
 
     try {
+      if (job.removedByAgentId !== undefined && install.state !== 'abandoned') {
+        return await stepRemove(deps, install, job.removedByAgentId)
+      }
       for (;;) {
         switch (install.state) {
           case 'planned': {
@@ -1558,12 +1603,13 @@ export function createModuleInstallHandler(
               install.id,
               deps.encryptionKey,
             )
-            await ensureAssistantMatchesCredentials(
+            const provisioned = await ensureAssistantMatchesCredentials(
               deps,
               install,
               recovered.assistantId,
               recovered.assistantToken,
             )
+            if (!provisioned) return { kind: 'ack' }
 
             const resolved = await resolveProvider()
             if ('stop' in resolved) return resolved.stop
@@ -1651,23 +1697,32 @@ export function createModuleInstallHandler(
           }
 
           case 'endpoint_verified': {
-            // reconcile the endpoint to active BEFORE the CAS
-            // below, on every entry into this state — see
-            // `ensureEndpointActive`'s own doc.
-            await ensureEndpointActive(deps, install)
-            const outcome = await tryTransition(
-              deps.installs,
-              install.id,
-              'endpoint_verified',
-              'active',
-              install.leaseToken,
-              {
-                // The credential-escrow row's recovery need ends the
-                // instant the module's real credentials are live in its
-                // own deployment — migration 032's doc comment.
-                deleteCredentialEscrow: true,
-              },
-            )
+            const webhookEndpointId = await loadWebhookEndpointId(deps.installs, install.id)
+            if (webhookEndpointId === undefined) {
+              throw new Error(
+                `installer: install ${install.id} reached endpoint_verified with no webhookEndpointId recorded — this is a bug, not a transient failure`,
+              )
+            }
+            let outcome: TransitionOutcome
+            try {
+              outcome = await tryTransition(
+                deps.installs,
+                install.id,
+                'endpoint_verified',
+                'active',
+                install.leaseToken,
+                {
+                  // The credential-escrow row's recovery need ends the
+                  // instant the module's real credentials are live in its
+                  // own deployment — migration 032's doc comment.
+                  deleteCredentialEscrow: true,
+                  activateWebhookEndpointId: webhookEndpointId,
+                },
+              )
+            } catch (err) {
+              if (!(err instanceof WebhookEndpointMissingError)) throw err
+              return await failInstall(deps, install, 'verification_failed', 'invariant_violation')
+            }
             if ('stop' in outcome) return outcome.stop
             install = outcome.install
             continue

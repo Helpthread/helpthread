@@ -470,13 +470,13 @@ export async function downloadVerifiedArtifact(
     return { ok: false, code: 'network-error', message: feedResult.message }
   }
 
-  const catalogModule = feedResult.feed.modules.find((m) => m.slug === slug)
+  const catalogModule = feedResult.feed.modules.find((m) => m?.slug === slug)
   if (!catalogModule) {
     return { ok: false, code: 'module-not-found', message: `no catalog module with slug '${slug}'` }
   }
   // `fetchFeed` only confirms the top-level `{modules: [...]}` shape (its
   // own doc) — a single malformed element (`versions` missing, or not an
-  // array) is still possible here. Guarded explicitly rather than trusting
+  // array) is still possible here, and so is a `null` one. Guarded explicitly rather than trusting
   // the `CatalogFeed` cast: an unguarded `.find` below would THROW on such
   // an element, breaking this function's own typed-result contract for
   // every caller that (correctly, per that contract) checks `.ok` instead
@@ -488,8 +488,8 @@ export async function downloadVerifiedArtifact(
       message: `catalog module '${slug}' has a malformed 'versions' field`,
     }
   }
-  const catalogVersion = catalogModule.versions.find((v) => v.version === version)
-  if (!catalogVersion) {
+  const catalogVersion = catalogModule.versions.find((v) => v?.version === version)
+  if (!catalogVersion || catalogVersion.yanked === true) {
     return {
       ok: false,
       code: 'version-not-found',
