@@ -2218,6 +2218,7 @@ export function createConversationStore(db: Db): ConversationStore {
                in_reply_to = $8,
                draft_status = 'approved',
                delivery_status = 'pending',
+               next_delivery_attempt_at = NULL,
                approved_by_agent_id = $4,
                draft_resolved_at = now(),
                draft_edited = $5,
@@ -2371,11 +2372,13 @@ async function insertThread(
   const sendEnvelopeJson =
     thread.sendEnvelope !== undefined ? JSON.stringify(thread.sendEnvelope) : null
 
+  // `next_delivery_attempt_at` is written as NULL because its column default is
+  // 'infinity', never retry (migration 035).
   const rows =
     thread.id !== undefined
       ? await tx.query<ThreadRow>(
-          `INSERT INTO threads (id, conversation_id, direction, message_id, in_reply_to, from_address, body_text, body_html, delivery_status, idempotency_key, send_envelope, author_kind, author_agent_id, author_assistant_id, draft_status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+          `INSERT INTO threads (id, conversation_id, direction, message_id, in_reply_to, from_address, body_text, body_html, delivery_status, idempotency_key, send_envelope, author_kind, author_agent_id, author_assistant_id, draft_status, next_delivery_attempt_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NULL)
            ON CONFLICT (conversation_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
            RETURNING ${THREAD_COLUMNS}`,
           [
@@ -2397,8 +2400,8 @@ async function insertThread(
           ],
         )
       : await tx.query<ThreadRow>(
-          `INSERT INTO threads (conversation_id, direction, message_id, in_reply_to, from_address, body_text, body_html, delivery_status, idempotency_key, send_envelope, author_kind, author_agent_id, author_assistant_id, draft_status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+          `INSERT INTO threads (conversation_id, direction, message_id, in_reply_to, from_address, body_text, body_html, delivery_status, idempotency_key, send_envelope, author_kind, author_agent_id, author_assistant_id, draft_status, next_delivery_attempt_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NULL)
            ON CONFLICT (conversation_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
            RETURNING ${THREAD_COLUMNS}`,
           [

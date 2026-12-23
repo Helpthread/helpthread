@@ -130,8 +130,9 @@ sends it. An approved draft has no such replay: once it is `failed`, an Agent ha
 reply. The cap exists because a send that reported failure may have been accepted, so unbounded
 retries could deliver one reply many times. Attempts are counted at claim, not at outcome, so a
 send that crashes the process still uses one up. Replies already unsent when this schedule
-shipped (migration 035) are not picked up automatically: they may be months old. That holds until
-an Agent retries one, which puts it on the schedule like any other reply. The worker's claim checks
+shipped (migration 035) are not picked up automatically: they may be months old. Nor are replies
+written by the previous release while a deploy finishes or after a rollback. That holds until an
+Agent retries one, which puts it on the schedule like any other reply. The worker's claim checks
 again that the reply is still due and its conversation not deleted, so a change since the listing
 is respected.
 

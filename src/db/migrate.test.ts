@@ -1857,7 +1857,7 @@ describe('migrate', () => {
     ).rejects.toThrow()
   })
 
-  it('migration 035 parks replies that were already unsent, and leaves new ones eligible', async () => {
+  it('migration 035 parks replies already unsent, and any the previous release writes after it', async () => {
     db = await createPgliteDb()
     await migrate(db, { throughId: 34 })
     const [conversation] = await db.query<{ id: string }>(
@@ -1871,7 +1871,6 @@ describe('migrate', () => {
         [conversation.id, status],
       )
     await insert('failed')
-    await insert('sent')
     await migrate(db, { throughId: 35 })
     await insert('failed')
 
@@ -1881,8 +1880,7 @@ describe('migrate', () => {
     )
     expect(rows).toEqual([
       { delivery_status: 'failed', parked: true },
-      { delivery_status: 'sent', parked: null },
-      { delivery_status: 'failed', parked: null },
+      { delivery_status: 'failed', parked: true },
     ])
   })
 })

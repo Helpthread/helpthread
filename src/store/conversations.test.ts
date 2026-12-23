@@ -1892,6 +1892,36 @@ describe('createConversationStore', () => {
         expect(resolved.draftResolvedAt).toBeInstanceOf(Date)
       })
 
+      it('approve makes the reply retryable, even when the previous release wrote the draft', async () => {
+        const { store, db } = await freshStore()
+        const assistantId = await createTestAssistant(db)
+        const agentId = await createTestAgent(db)
+        const { conversationId } = await store.createConversation(newConversation())
+        const draft = await store.appendDraft(conversationId, {
+          assistantId,
+          bodyText: 'Drafted before the upgrade.',
+          idempotencyKey: 'approve-old-draft',
+        })
+        if (!draft.ok) throw new Error('unreachable')
+        await db.query('UPDATE threads SET next_delivery_attempt_at = DEFAULT WHERE id = $1', [
+          draft.threadId,
+        ])
+
+        await store.resolveDraft({
+          action: 'approve',
+          threadId: draft.threadId,
+          resolvedByAgentId: agentId,
+          messageId: '<ht.k1.c1.t2.sig@mail.example.test>',
+          sendEnvelope: testEnvelope,
+          inReplyTo: null,
+          edited: false,
+        })
+        await store.setThreadDeliveryStatus(draft.threadId, 'failed')
+
+        const due = await store.listDeliverableThreads({ staleAfterMs: 0, batchSize: 50 })
+        expect(due.map((t) => t.id)).toEqual([draft.threadId])
+      })
+
       it('approve on a CLOSED conversation reopens it to active (HT-70 — the normal reply-reopen rule applies at approval time)', async () => {
         const { store, db } = await freshStore()
         const assistantId = await createTestAssistant(db)

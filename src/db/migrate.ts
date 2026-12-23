@@ -2222,20 +2222,21 @@ CREATE INDEX IF NOT EXISTS conversations_customer_email_normalized_idx
  *
  * `delivery_attempts` counts delivery-lease claims; `next_delivery_attempt_at`
  * is the earliest time the delivery worker may pick the row up again (`NULL` =
- * no wait, `infinity` = never automatically). Both are written by
- * `claimThreadForDelivery` (`src/store/conversations.ts`), which owns the
- * backoff.
+ * no wait, `infinity` = never automatically). `src/store/conversations.ts` owns
+ * both: a new or newly approved reply starts at `NULL`, and
+ * `claimThreadForDelivery` applies the backoff.
  *
- * The UPDATE parks every reply that is ALREADY unsent when this ships. Nothing
- * retried them before, so without it the first scheduled sweep would email
- * customers replies that failed weeks or months ago. They can still be resent
- * by replaying the original request.
+ * The `infinity` default parks every reply that is ALREADY unsent when this
+ * ships. Nothing retried them before, so without it the first scheduled sweep
+ * would email customers replies that failed weeks or months ago. It is a
+ * default, not a one-off UPDATE, so it also covers replies written by the
+ * previous release, which knows nothing of the column: it keeps running until
+ * the deploy finishes, and again after a rollback. A parked reply can still be
+ * resent by replaying the original request.
  */
 const MIGRATION_035_DELIVERY_RETRY_SCHEDULE = `
 ALTER TABLE threads ADD COLUMN delivery_attempts integer NOT NULL DEFAULT 0;
-ALTER TABLE threads ADD COLUMN next_delivery_attempt_at timestamptz;
-UPDATE threads SET next_delivery_attempt_at = 'infinity'
-  WHERE direction = 'outbound' AND delivery_status IN ('pending', 'failed');
+ALTER TABLE threads ADD COLUMN next_delivery_attempt_at timestamptz DEFAULT 'infinity';
 `
 
 /**
