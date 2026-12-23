@@ -7,6 +7,9 @@ events. Admins can do all of this
 under **Manage → Modules**. This page covers the API behind it, which is for admin
 Agents only.
 
+The module's production address is public even if your Vercel team protects new
+projects by default, because Helpthread has to reach it.
+
 ## Finding a module
 
 `GET /api/v1/modules/catalog` lists what the marketplace offers. An entry whose
@@ -96,9 +99,12 @@ and drafts already written, stay.
 its project is gone: its Vercel team is no longer connected, or the install
 stopped while the project was being created. Look in Vercel for a project named
 `ht-module-{slug}-` and the first eight characters of the install's `id`, and
-delete it yourself. If a removal seems stuck,
-connect the same Vercel team with a new token if the old one stopped working,
-then send the removal again.
+delete it yourself, but only if it was created when you started that install.
+If you aren't sure it's the module's, leave it.
+
+Helpthread retries a removal a few times, then stops. If it still says `removing`
+after an hour, send it again. If the old Vercel token stopped working, first
+connect the same team with a new one.
 
 ## Not yet possible
 
