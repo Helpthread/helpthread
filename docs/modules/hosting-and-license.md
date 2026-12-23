@@ -87,8 +87,9 @@ license key is only checked when you install a module.
 
 A missing, expired, used or mismatched `stepUpToken` is `401 step_up_required`.
 
-Removing either one doesn't stop modules that are already running. It also
-doesn't revoke the token at Vercel, so delete it there too.
+Removing either one doesn't stop modules that are already running. Helpthread
+erases a token when you disconnect or replace it, but that doesn't revoke it at
+Vercel, so delete it there too.
 
 Each change is recorded permanently in the `module_admin_events` table with who
 made it and when, by fingerprint only. If the Agent who made a change is later
