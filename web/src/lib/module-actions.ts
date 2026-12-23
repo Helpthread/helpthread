@@ -14,6 +14,7 @@ import {
   deleteModuleHosting,
   deleteModuleInstall,
   deleteModuleLicense,
+  getModuleSetup,
   postModuleInstall,
   putModuleHosting,
   putModuleLicense,
@@ -90,14 +91,29 @@ export async function removeLicense(password: string): Promise<ModuleActionResul
 
 export async function installModule(
   password: string,
-  input: { slug: string; version: string; settings: Record<string, string>; allowTriage: boolean },
+  input: {
+    slug: string
+    version: string
+    /** The Vercel team the admin was shown, which is where their settings go. */
+    teamId: string
+    settings: Record<string, string>
+    allowTriage: boolean
+  },
 ): Promise<ModuleActionResult & { installId?: string }> {
   let installId: string | undefined
-  const { slug, version, settings, allowTriage } = input
+  const { slug, version, teamId, settings, allowTriage } = input
   const result = await confirmed(
     password,
     `modules.install:${slug}@${version}`,
     async (stepUpToken) => {
+      const { hosting } = await getModuleSetup()
+      if (hosting?.teamId !== teamId) {
+        throw new ApiError(
+          409,
+          'hosting_changed',
+          'The connected Vercel team changed while this page was open. Reload it and check the team before installing.',
+        )
+      }
       const install = await postModuleInstall(slug, version, { settings, allowTriage, stepUpToken })
       installId = install.id
     },

@@ -102,8 +102,9 @@ stopped while the project was being created. Look in Vercel for a project named
 delete it yourself, but only if it was created when you started that install.
 If you aren't sure it's the module's, leave it.
 
+Until the status is `removed`, the module's Assistant and webhook may still be on.
 Helpthread retries a removal a few times, then stops. If it still says `removing`
-after an hour, send it again. If the old Vercel token stopped working, first
+after an hour, send it again. You can also send it again sooner. If the old Vercel token stopped working, first
 connect the same team with a new one.
 
 ## Not yet possible

@@ -43,7 +43,10 @@ export function ModuleInstallDetailScreen({
   const [requested, setRequested] = useState(false)
   const shown = requested && install.status !== 'removed' ? 'removing' : install.status
   const status = INSTALL_STATUS[shown]
-  const moving = shown === 'installing' || shown === 'removing'
+  const moving =
+    shown === 'installing' ||
+    shown === 'removing' ||
+    (shown === 'failed' && install.step === 'cleanup_pending')
 
   useEffect(() => {
     if (!moving) return

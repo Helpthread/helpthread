@@ -2,7 +2,13 @@ import type { Metadata } from 'next'
 import { notFound, redirect } from 'next/navigation'
 import { ModulesPage, Text } from '../../../../../../components/ModuleFormParts'
 import { ModuleInstallScreen } from '../../../../../../components/ModuleInstallScreen'
-import { ApiError, getMe, getModuleRelease, listCatalogModules } from '../../../../../../lib/api'
+import {
+  ApiError,
+  getMe,
+  getModuleRelease,
+  getModuleSetup,
+  listCatalogModules,
+} from '../../../../../../lib/api'
 
 export const metadata: Metadata = {
   title: 'Install a module — Helpthread',
@@ -19,12 +25,14 @@ export default async function InstallModulePage({
   if (me.role !== 'admin') redirect('/inbox/open')
 
   try {
-    const [release, catalog] = await Promise.all([
+    const [setup, release, catalog] = await Promise.all([
+      getModuleSetup(),
       getModuleRelease(slug, version),
       listCatalogModules().catch(() => []),
     ])
     const name = catalog.find((m) => m.slug === slug)?.name ?? slug
-    return <ModuleInstallScreen name={name} release={release} />
+    if (setup.hosting === null) redirect('/manage/modules')
+    return <ModuleInstallScreen name={name} release={release} teamId={setup.hosting.teamId} />
   } catch (error) {
     if (!(error instanceof ApiError) || error.status === 401) throw error
     if (error.status === 404) notFound()

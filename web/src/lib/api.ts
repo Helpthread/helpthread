@@ -91,6 +91,8 @@ export class ApiError extends Error {
 
 /** Upstream fetch timeout — a hung API must fail fast, not hang the render. */
 const REQUEST_TIMEOUT_MS = 15_000
+/** Connecting Vercel waits on a check the engine gives Vercel 30 seconds to answer. */
+const HOSTING_TIMEOUT_MS = 35_000
 
 /**
  * Where the engine is. In a single-project deployment it is mounted at this
@@ -195,6 +197,7 @@ async function request<T>(
     headers?: Record<string, string>
     /** Attach `X-Helpthread-Agent-Id` from the verified session cookie — see the module doc. */
     actingAgent?: boolean
+    timeoutMs?: number
   } = {},
 ): Promise<T> {
   const { baseUrl, token } = config()
@@ -226,7 +229,7 @@ async function request<T>(
     cache: 'no-store',
     // Bound every call so a hung upstream fails fast (→ error boundary /
     // action network-error) rather than hanging the server render.
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(init.timeoutMs ?? REQUEST_TIMEOUT_MS),
   })
 
   if (response.status === 204) {
@@ -555,7 +558,12 @@ export function putModuleHosting(input: {
   token: string
   stepUpToken: string
 }): Promise<unknown> {
-  return request('/api/v1/modules/hosting', { method: 'PUT', body: input, actingAgent: true })
+  return request('/api/v1/modules/hosting', {
+    method: 'PUT',
+    body: input,
+    actingAgent: true,
+    timeoutMs: HOSTING_TIMEOUT_MS,
+  })
 }
 
 export function deleteModuleHosting(stepUpToken: string): Promise<void> {

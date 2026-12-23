@@ -53,10 +53,12 @@ function InstalledRow({
 function DirectoryRow({
   module,
   installed,
+  cleaningUp,
   ready,
 }: {
   module: CatalogModule
   installed: boolean
+  cleaningUp: boolean
   ready: boolean
 }) {
   const router = useRouter()
@@ -95,6 +97,10 @@ function DirectoryRow({
       </div>
       {installed ? (
         <span style={{ fontSize: 12.5, color: 'var(--ht-ink-dim)' }}>Installed</span>
+      ) : cleaningUp ? (
+        <span style={{ fontSize: 12.5, color: 'var(--ht-ink-dim)' }}>
+          Turning off a failed install
+        </span>
       ) : module.latestVersion === null ? (
         <span style={{ fontSize: 12.5, color: 'var(--ht-ink-dim)' }}>Not released yet</span>
       ) : (
@@ -153,6 +159,13 @@ export function ModulesScreen({
   const occupied = new Set(
     installs
       .filter((install) => install.status === 'installing' || install.status === 'active')
+      .map((install) => install.module),
+  )
+  // The engine refuses a new install until a failed one's access is off. One that is `removing`
+  // may already be there and only waiting on Vercel, so that one still offers Install.
+  const cleaningUp = new Set(
+    installs
+      .filter((install) => install.status === 'failed' && install.step === 'cleanup_pending')
       .map((install) => install.module),
   )
   const ready = setup.hosting !== null && setup.license !== null
@@ -247,6 +260,7 @@ export function ModulesScreen({
                 key={module.slug}
                 module={module}
                 installed={occupied.has(module.slug)}
+                cleaningUp={cleaningUp.has(module.slug)}
                 ready={ready}
               />
             ))

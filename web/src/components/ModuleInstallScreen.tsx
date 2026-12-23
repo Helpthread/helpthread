@@ -8,7 +8,15 @@ import type { ModuleRelease } from '../lib/api-types'
 import { installModule } from '../lib/module-actions'
 import { CARD, ConfirmWithPassword, Field, ModulesPage, Text } from './ModuleFormParts'
 
-export function ModuleInstallScreen({ name, release }: { name: string; release: ModuleRelease }) {
+export function ModuleInstallScreen({
+  name,
+  release,
+  teamId,
+}: {
+  name: string
+  release: ModuleRelease
+  teamId: string
+}) {
   const router = useRouter()
   const [settings, setSettings] = useState<Record<string, string>>({})
   const [allowTriage, setAllowTriage] = useState(false)
@@ -20,8 +28,8 @@ export function ModuleInstallScreen({ name, release }: { name: string; release: 
   return (
     <ModulesPage back={{ href: '/manage/modules', label: 'Modules' }} title={`Install ${name}`}>
       <Text>
-        Version {release.version}. Helpthread creates a project for it in your Vercel team, deploys
-        it, and checks it before sending it anything. This usually takes a few minutes.
+        Version {release.version}. Helpthread creates a project for it in your Vercel team {teamId},
+        deploys it, and checks it before sending it anything. This usually takes a few minutes.
       </Text>
       <section style={{ ...CARD, display: 'flex', flexDirection: 'column', gap: 14 }}>
         {release.settings.map((setting) => (
@@ -60,6 +68,7 @@ export function ModuleInstallScreen({ name, release }: { name: string; release: 
             const result = await installModule(password, {
               slug: release.module,
               version: release.version,
+              teamId,
               settings,
               allowTriage,
             })
