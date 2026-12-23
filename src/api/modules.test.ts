@@ -274,6 +274,36 @@ describe('Module setup API', () => {
     expect((await t.call('PUT', '/modules/hosting', replacement)).status).toBe(200)
   })
 
+  it('does not connect for an admin who lost the role while Vercel was being asked', async () => {
+    const t = await setup()
+    t.checkVercelConnection.mockImplementationOnce(async () => {
+      await t.db.query("UPDATE agents SET role = 'agent' WHERE id = $1", [t.admin])
+      return 'ok'
+    })
+    const res = await t.call('PUT', '/modules/hosting', {
+      ...HOSTING,
+      stepUpToken: await t.stepUp('modules.hosting.connect'),
+    })
+    expect(res.status).toBe(403)
+    expect(await t.connections.getActive()).toBeNull()
+    expect(await t.events()).toEqual([])
+  })
+
+  it('refuses to delete the Agent who connected hosting, even after disconnecting', async () => {
+    const t = await setup()
+    const other = await t.createAgent('other@example.test', 'admin')
+    await t.call('PUT', '/modules/hosting', {
+      ...HOSTING,
+      stepUpToken: await t.stepUp('modules.hosting.connect'),
+    })
+    await t.call('DELETE', '/modules/hosting', {
+      stepUpToken: await t.stepUp('modules.hosting.disconnect'),
+    })
+    const res = await t.call('DELETE', `/agents/${t.admin}`, undefined, other)
+    expect([res.status, res.json.error.code]).toEqual([409, 'conflict'])
+    expect((await t.call('DELETE', `/agents/${other}`)).status).toBe(204)
+  })
+
   it('stores, replaces and removes the license key, returning only its last four', async () => {
     const t = await setup()
     const set = async (licenseKey: string) =>

@@ -320,7 +320,8 @@ throughout, extensible without breaking clients.
   longer transition.
 - **`DELETE /api/v1/agents/{id}`** (admin) → **hard delete** (cascades identities; `ON DELETE
   SET NULL` un-assigns their conversations). Distinct from disable (`PATCH
-  status='disabled'`, the reversible soft-off). Blocked for the last admin.
+  status='disabled'`, the reversible soft-off). Blocked for the last admin, and for an
+  Agent who connected module hosting, because that attribution is kept.
 - **`POST /api/v1/agents/{id}/password`** (self, or admin reset) `{ password }` →
   sets/replaces the `password` identity's hash. **Refused (`409`) for an `invited` Agent** —
   a password on a record whose status gates login off would be an unusable credential with an
