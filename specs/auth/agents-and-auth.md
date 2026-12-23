@@ -179,6 +179,14 @@ front of the handlers (`src/api/index.ts`), not one per handler.
 - **The deployment's first mailbox is granted to every existing Agent when it is connected**
   (`INFERRED`). Agents added before any mailbox existed were auto-granted nothing. Later
   mailboxes are granted to nobody automatically: an admin chooses on the Permissions screen.
+  Connecting a mailbox and creating an Agent take one shared advisory lock, so overlapping
+  runs decide in turn.
+- **A conversation belongs to the mailbox it started in** (`INFERRED`). A reply that arrives
+  through another mailbox joins the conversation and does not move it, so the first mailbox's
+  grants decide who sees it, and an Agent with only the second mailbox does not.
+- **Access is checked once, when a request arrives** (`INFERRED`). Removing a grant applies to
+  the Agent's next request. It does not stop one already past the check, or recall a reply or
+  an approved draft already accepted for sending.
 - **Not covered:** saved replies, which any active Agent can still list for any mailbox, and
   assignment, which can still name an Agent who has no access to that mailbox.
 
@@ -404,8 +412,8 @@ the request's session, so this is a **real refactor, not a free carry-over**: `r
 (server-only already) reads and verifies the session cookie via `next/headers` and attaches
 the header on calls that need it. Per-endpoint rule, pinned so neither side guesses:
 
-- **Header required** on every `/agents/*` op, `/auth/me`, and `PUT
-  /conversations/{id}/assignee`.
+- **Header required** on every `/agents/*` op, `/auth/me`, `PUT
+  /conversations/{id}/assignee`, and `POST /drafts/{id}/approve` and `/discard`.
 - **Header honored on every other conversation and draft endpoint.** Present, it applies that
   Agent's mailbox access (§3.4), and an unknown or `disabled` Agent is `401`. Absent, the call
   acts as the deployment with the service token's full access, so an integration that has no

@@ -269,6 +269,23 @@ interface MailboxRow {
   status: string
 }
 
+/**
+ * Held to the end of any transaction that adds a mailbox or an Agent, because
+ * each of those reads the other's table to decide its automatic grants
+ * (specs/auth/agents-and-auth.md §3.4). Without it, two overlapping "first"
+ * mailbox connections could each see an empty table and both be granted to
+ * everyone, or a new Agent and a new mailbox could each miss the other.
+ *
+ * Take it before the first insert, in a statement of its own: under READ
+ * COMMITTED the next statement then sees what the previous holder committed.
+ * When `AGENTS_ADMIN_ADVISORY_LOCK_KEY` is needed too, take that one first.
+ */
+const AUTO_GRANT_ADVISORY_LOCK_KEY = 5_902_118_447
+
+export async function lockAutoGrants(tx: Queryable): Promise<void> {
+  await tx.query('SELECT pg_advisory_xact_lock($1::bigint)', [AUTO_GRANT_ADVISORY_LOCK_KEY])
+}
+
 /** Create a {@link MailboxStore} backed by `db`. */
 export function createMailboxStore(db: Db): MailboxStore {
   return {
@@ -323,6 +340,11 @@ export function createMailboxStore(db: Db): MailboxStore {
     },
 
     async upsertConnectedMailbox(input, tx) {
+      if (tx === undefined) {
+        return db.transaction((ownTx) => this.upsertConnectedMailbox(input, ownTx))
+      }
+      await lockAutoGrants(tx)
+
       // `provider` is deliberately NOT in the SET list: the WHERE below makes
       // it provably equal to EXCLUDED.provider on every row this updates, so
       // assigning it would be dead code that reads like a permitted change.
@@ -332,7 +354,7 @@ export function createMailboxStore(db: Db): MailboxStore {
       // all of them (specs/auth/agents-and-auth.md §3.4). The NOT EXISTS reads
       // the snapshot from before this statement's own insert. A later mailbox
       // is granted to nobody here; an admin decides who gets it.
-      const rows = await (tx ?? db).query<MailboxRow>(
+      const rows = await tx.query<MailboxRow>(
         `WITH connected AS (
            INSERT INTO mailboxes (address, provider)
            VALUES ($1, $2)

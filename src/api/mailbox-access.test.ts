@@ -179,13 +179,20 @@ describe('per-Agent mailbox access', () => {
     async (k) => {
       const id = await agent('agent', [sales])
       for (const [method, path, body] of itemCalls(conv[k])) {
+        // Approving uses the draft up, so discarding has its own test below.
+        if (path.endsWith('/discard')) continue
         const res = await call(method, path, id, body)
-        // The draft is approved first, so discarding it afterwards is its own 404.
-        const expected = path.endsWith('/discard') ? [404] : [200, 201, 204]
-        expect(expected, `${method} ${path}`).toContain(res.status)
+        expect([200, 201, 204], `${method} ${path}`).toContain(res.status)
       }
     },
   )
+
+  it('lets a granted Agent discard a draft', async () => {
+    const id = await agent('agent', [sales])
+    const res = await call('POST', `/drafts/${conv.sales.draftId}/discard`, id)
+    expect(res.status).toBe(200)
+    expect(await listedDraftIds(id)).toEqual([conv.none.draftId])
+  })
 
   it('gives an admin every mailbox whatever their grants say', async () => {
     const id = await agent('admin', [])
