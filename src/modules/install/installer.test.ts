@@ -1149,6 +1149,40 @@ describe('createModuleInstallHandler', () => {
     expect((await fixtures.assistants.list())[0].status).toBe('disabled')
   })
 
+  it('an admin can remove an install whose cleanup was never handed to another job', async () => {
+    const fixtures = await freshFixtures()
+    const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
+    const { provider, calls } = createFakeDeployProvider({ buildStates: ['error'] })
+    let databaseDown = true
+    const handler = createModuleInstallHandler(
+      baseDeps(fixtures, provider, {
+        assistants: {
+          ...fixtures.assistants,
+          async patch(id, patch) {
+            if (databaseDown) throw new Error('simulated database outage')
+            return fixtures.assistants.patch(id, patch)
+          },
+        },
+        enqueueInstallJob: async () => {
+          throw new Error('simulated database outage')
+        },
+      }),
+    )
+    await expect(
+      handler(makeMessage({ installId: install.id }, INSTALL_MAX_ATTEMPTS)),
+    ).rejects.toThrow('simulated database outage')
+    expect((await fixtures.installs.get(install.id))?.state).toBe('cleanup_pending')
+    expect((await fixtures.assistants.list())[0].status).toBe('active')
+
+    databaseDown = false
+    const [agent] = await fixtures.db.query<{ id: string }>('SELECT id FROM agents')
+    const removal = makeMessage({ installId: install.id, removedByAgentId: agent.id })
+    expect(await handler(removal)).toEqual({ kind: 'ack' })
+    expect((await fixtures.installs.get(install.id))?.state).toBe('abandoned')
+    expect((await fixtures.assistants.list())[0].status).toBe('disabled')
+    expect(calls.deleteProject).toBe(1)
+  })
+
   it('a permanent failure disables a previously-recorded webhook endpoint before reaching its terminal state', async () => {
     const fixtures = await freshFixtures()
     const install0 = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
