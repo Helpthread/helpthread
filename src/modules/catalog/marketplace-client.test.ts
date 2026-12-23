@@ -486,10 +486,14 @@ describe('downloadVerifiedArtifact', () => {
     expect(result).toMatchObject({ ok: false, code: 'module-not-found' })
   })
 
-  it('returns version-not-found when the slug exists but the version does not', async () => {
+  it('returns version-not-found when the slug exists but the version does not, past any null entries', async () => {
     const { module, trustStore } = setup()
+    const feed = {
+      ...feedWith(module),
+      modules: [null, { ...module, versions: [null, ...module.versions] }],
+    }
     const fetch = fakeFetch({
-      [FEED_URL]: () => ({ status: 200, body: JSON.stringify(feedWith(module)) }),
+      [FEED_URL]: () => ({ status: 200, body: JSON.stringify(feed) }),
     })
     const result = await downloadVerifiedArtifact(
       { slug: 'fixture-module', version: '2.0.0' },
