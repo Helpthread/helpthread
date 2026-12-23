@@ -47,11 +47,15 @@ Get a `stepUpToken` as described in
 
 ```json
 {
+  "teamId": "team_...",
   "settings": { "ANTHROPIC_API_KEY": "..." },
   "allowTriage": false,
   "stepUpToken": "..."
 }
 ```
+
+`teamId` is optional. Send the Vercel team you expect, and the install is refused
+if a different one is connected.
 
 `allowTriage` must be `true` for a module that changes tags and status. The
 answer is `202` with the new install. The work happens in the background, on the
@@ -64,6 +68,7 @@ the encrypted copy stays in Helpthread's database with the failed job.
 | Answer | Meaning |
 |---|---|
 | `409 hosting_required`, `409 license_required` | Connect that first |
+| `409 hosting_changed` | The connected Vercel team isn't the `teamId` you sent |
 | `409 already_installed` | The module is active, being installed, or not yet switched off after a removal or failure. Remove it first |
 | `409 release_refused` | The marketplace wouldn't provide it. Usually the license key doesn't cover it |
 | `409 release_unusable` | The release failed a signature or packaging check |

@@ -14,7 +14,6 @@ import {
   deleteModuleHosting,
   deleteModuleInstall,
   deleteModuleLicense,
-  getModuleSetup,
   postModuleInstall,
   putModuleHosting,
   putModuleLicense,
@@ -106,15 +105,12 @@ export async function installModule(
     password,
     `modules.install:${slug}@${version}`,
     async (stepUpToken) => {
-      const { hosting } = await getModuleSetup()
-      if (hosting?.teamId !== teamId) {
-        throw new ApiError(
-          409,
-          'hosting_changed',
-          'The connected Vercel team changed while this page was open. Reload it and check the team before installing.',
-        )
-      }
-      const install = await postModuleInstall(slug, version, { settings, allowTriage, stepUpToken })
+      const install = await postModuleInstall(slug, version, {
+        teamId,
+        settings,
+        allowTriage,
+        stepUpToken,
+      })
       installId = install.id
     },
   )

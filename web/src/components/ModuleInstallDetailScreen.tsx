@@ -116,7 +116,8 @@ export function ModuleInstallDetailScreen({
           <section style={{ ...CARD, display: 'flex', flexDirection: 'column', gap: 12 }}>
             <Text>
               This turns off the module&rsquo;s access and permanently deletes its Vercel project,
-              including its settings and logs. Your conversations stay as they are.
+              including its settings and logs. Your conversations stay as they are. If Helpthread
+              can&rsquo;t delete the project, this page will say so.
             </Text>
             <ConfirmWithPassword
               id="remove-password"

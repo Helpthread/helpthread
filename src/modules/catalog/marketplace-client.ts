@@ -219,6 +219,9 @@ export type SafeFetchFn = (
   maxBytes: number,
 ) => Promise<SafeHttpResponse>
 
+/** Longest one request may take. Without it a stalled marketplace holds the caller until the platform kills it. */
+const FETCH_TIMEOUT_MS = 20_000
+
 /**
  * Default {@link SafeFetchFn}: resolve-then-connect SSRF pinning
  * (`../../webhooks/ssrf.ts`, the same posture `../../webhooks/
@@ -248,6 +251,7 @@ async function defaultSafeFetch(
     const req = httpsRequest(
       {
         method: init.method,
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         hostname: parsed.hostname,
         port: parsed.port || 443,
         path: `${parsed.pathname}${parsed.search}`,

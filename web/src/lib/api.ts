@@ -93,6 +93,8 @@ export class ApiError extends Error {
 const REQUEST_TIMEOUT_MS = 15_000
 /** Connecting Vercel waits on a check the engine gives Vercel 30 seconds to answer. */
 const HOSTING_TIMEOUT_MS = 35_000
+/** Starting an install waits on two marketplace requests the engine gives 20 seconds each. */
+const INSTALL_TIMEOUT_MS = 45_000
 
 /**
  * Where the engine is. In a single-project deployment it is mounted at this
@@ -607,11 +609,16 @@ export function getModuleRelease(slug: string, version: string): Promise<ModuleR
 export async function postModuleInstall(
   slug: string,
   version: string,
-  input: { settings: Record<string, string>; allowTriage: boolean; stepUpToken: string },
+  input: {
+    teamId: string
+    settings: Record<string, string>
+    allowTriage: boolean
+    stepUpToken: string
+  },
 ): Promise<ModuleInstall> {
   const { install } = await request<{ install: ModuleInstall }>(
     `${releasePath(slug, version)}/install`,
-    { method: 'POST', body: input, actingAgent: true },
+    { method: 'POST', body: input, actingAgent: true, timeoutMs: INSTALL_TIMEOUT_MS },
   )
   return install
 }
