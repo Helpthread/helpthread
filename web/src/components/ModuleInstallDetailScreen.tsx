@@ -62,8 +62,11 @@ export function ModuleInstallDetailScreen({
 
       {shown === 'failed' && (
         <Text tone="critical">
-          {failureText(install.failureReason)} It receives nothing from Helpthread. Clear it up to
-          delete its Vercel project, then install it again.
+          {failureText(install.failureReason)}{' '}
+          {install.step === 'cleanup_pending'
+            ? 'Helpthread is still turning off its access.'
+            : 'It receives nothing from Helpthread.'}{' '}
+          Clear it up to delete its Vercel project, then install it again.
         </Text>
       )}
       {shown === 'active' && latestVersion !== null && latestVersion !== install.version && (
@@ -74,8 +77,8 @@ export function ModuleInstallDetailScreen({
       )}
       {install.projectLeftBehind && (
         <Text tone="critical">
-          Its Vercel team is no longer connected, so Helpthread could not delete the project. Delete
-          it in Vercel.
+          Its Vercel team is no longer connected, so Helpthread could not delete the project. Look
+          for it in Vercel and delete it there.
         </Text>
       )}
 
