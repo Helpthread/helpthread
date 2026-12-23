@@ -293,6 +293,14 @@ export type ClaimResult =
   | { ok: true; install: ModuleInstallRecord }
   | { ok: false; reason: ModuleInstallClaimRefusalReason }
 
+/** Thrown by {@link ModuleInstallStore.transition}, which then changes nothing, when `activateWebhookEndpointId` no longer exists: an admin deleted it. */
+export class WebhookEndpointMissingError extends Error {
+  constructor(webhookEndpointId: string) {
+    super(`module-installs: no webhook endpoint with id ${webhookEndpointId}`)
+    this.name = 'WebhookEndpointMissingError'
+  }
+}
+
 /** Thrown by {@link ModuleInstallStore.create} when another install of the module still has access to Helpthread (migration 052's partial unique index). */
 export class ModuleAlreadyInstalledError extends Error {
   constructor(moduleSlug: string) {
@@ -345,6 +353,18 @@ export interface ModuleInstallStore {
     fenceToken: string,
     options?: TransitionOptions,
   ): Promise<TransitionResult>
+
+  /**
+   * Create this install's Assistant, or give the existing one this token hash
+   * and turn it on. Fenced on `fenceToken` in the same statement: `false` means
+   * another worker has taken over and nothing was written, so a worker that lost
+   * the install can't give a removed module its access back.
+   */
+  provisionAssistant(
+    installId: string,
+    fenceToken: string,
+    assistant: { id: string; name: string; tokenHash: string },
+  ): Promise<boolean>
 
   /**
    * Record that this install's Assistant and webhook are off, which frees its
@@ -651,12 +671,16 @@ export function createModuleInstallStore(db: Db): ModuleInstallStore {
         }
 
         if (options?.activateWebhookEndpointId !== undefined) {
-          await tx.query(
+          const activated = await tx.query(
             `UPDATE webhook_endpoints
              SET status = 'active', consecutive_failures = 0, updated_at = now()
-             WHERE id = $1`,
+             WHERE id = $1
+             RETURNING id`,
             [options.activateWebhookEndpointId],
           )
+          if (activated.length === 0) {
+            throw new WebhookEndpointMissingError(options.activateWebhookEndpointId)
+          }
         }
 
         // The Agent who asked may have been deleted before the queue got here.
@@ -674,6 +698,22 @@ export function createModuleInstallStore(db: Db): ModuleInstallStore {
 
         return { ok: true, install: toInstallRecord(row) }
       })
+    },
+
+    async provisionAssistant(installId, fenceToken, assistant) {
+      // `FOR SHARE` makes a removal wait for this write, and then turn it off.
+      const rows = await db.query(
+        `WITH held AS (
+           SELECT module_slug FROM module_installs WHERE id = $1 AND lease_token = $2 FOR SHARE
+         )
+         INSERT INTO assistants (id, name, module, token_hash)
+         SELECT $3, $4, module_slug, $5 FROM held
+         ON CONFLICT (id) DO UPDATE
+           SET token_hash = EXCLUDED.token_hash, status = 'active', updated_at = now()
+         RETURNING id`,
+        [installId, fenceToken, assistant.id, assistant.name, assistant.tokenHash],
+      )
+      return rows.length > 0
     },
 
     async markAccessEnded(installId, fenceToken) {

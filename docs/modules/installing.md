@@ -52,8 +52,9 @@ Get a `stepUpToken` as described in
 answer is `202` with the new install. The work happens in the background, on the
 same every-minute job that delivers webhooks, and usually takes a few minutes.
 
-Settings are encrypted while they wait to be used and are then stored only in
-the module's Vercel project. Helpthread can't show them to you again.
+Settings are encrypted while they wait to be used, then stored in the module's
+Vercel project. Helpthread can't show them to you again. If an install fails,
+the encrypted copy stays in Helpthread's database with the failed job.
 
 | Answer | Meaning |
 |---|---|
@@ -89,8 +90,11 @@ webhook, then **deletes its Vercel project, including its settings and logs**.
 That can't be undone, though you can install the module again. Conversations,
 and drafts already written, stay.
 
-`projectLeftBehind: true` on a removed install means its Vercel team is no longer
-connected, so look for its project in Vercel and delete it yourself. If a removal seems stuck,
+`projectLeftBehind: true` on a removed install means Helpthread couldn't make sure
+its project is gone: its Vercel team is no longer connected, or the install
+stopped while the project was being created. Look in Vercel for a project named
+`ht-module-{slug}-` and the first eight characters of the install's `id`, and
+delete it yourself. If a removal seems stuck,
 connect the same Vercel team with a new token if the old one stopped working,
 then send the removal again.
 

@@ -134,11 +134,12 @@ import type {
   QueueMessageHandler,
 } from '../../providers/queue.js'
 import type { AssistantStore } from '../../store/assistants.js'
-import type {
-  ModuleInstallRecord,
-  ModuleInstallState,
-  ModuleInstallStore,
-  TransitionResult,
+import {
+  type ModuleInstallRecord,
+  type ModuleInstallState,
+  type ModuleInstallStore,
+  type TransitionResult,
+  WebhookEndpointMissingError,
 } from '../../store/module-installs.js'
 import { decrypt, encrypt } from '../../store/token-crypto.js'
 import type { VercelConnectionStore } from '../../store/vercel-connection.js'
@@ -761,21 +762,18 @@ async function finalizeCleanup(
 
 /**
  * Delete the hosting project of an install being removed. A replaced token for
- * the same team still can. `false` when that team is no longer connected, so
- * the operator has to delete the project.
- *
- * An install stopped while creating its project may have one whose id was never
- * recorded. Its name is unique to this install, so that finds it.
+ * the same team still can. `false` when the operator has to look for it instead:
+ * that team is no longer connected, or the install stopped while creating its
+ * project, so there may be one whose id was never recorded. Deleting by name
+ * could hit a project that isn't this install's, and can't be undone.
  */
 async function deleteRemoteProject(
   deps: ModuleInstallerDeps,
   install: ModuleInstallRecord,
 ): Promise<boolean> {
-  let project = install.remoteProjectId
-  if (project === null) {
+  if (install.remoteProjectId === null) {
     const events = await deps.installs.listEvents(install.id)
-    if (!events.some((event) => event.toState === 'credentials_issued')) return true
-    project = projectNameFor(install)
+    return !events.some((event) => event.toState === 'credentials_issued')
   }
   const original = await deps.connections.get(install.vercelConnectionId)
   const connection = await deps.connections.getActive()
@@ -783,7 +781,7 @@ async function deleteRemoteProject(
   const token = await deps.connections.getToken(connection.id)
   await deps
     .createDeployProvider({ teamId: connection.teamId, token })
-    .deleteProject({ teamId: connection.teamId, projectId: project })
+    .deleteProject({ teamId: connection.teamId, projectId: install.remoteProjectId })
   return true
 }
 
@@ -903,13 +901,14 @@ async function failInstall(
  * completing, or an ordinary re-run of an already-provisioned install) —
  * {@link deterministicAssistantId}'s doc explains why a repeat mint here
  * is always a ROTATE onto the same row, never a duplicate `create`.
+ * `false` means another worker has taken over, and nothing was written.
  */
 async function ensureAssistantMatchesCredentials(
   deps: ModuleInstallerDeps,
   install: ModuleInstallRecord,
   assistantId: string,
   assistantToken: string,
-): Promise<void> {
+): Promise<boolean> {
   const parsed = parseAssistantToken(assistantToken)
   if (parsed === null) {
     throw new Error(
@@ -917,20 +916,11 @@ async function ensureAssistantMatchesCredentials(
     )
   }
   const tokenHash = hashAssistantSecret(parsed.secret)
-  const existing = await deps.assistants.get(assistantId)
-  if (existing === null) {
-    await deps.assistants.create({
-      id: assistantId,
-      name: `module:${install.moduleSlug}`,
-      module: install.moduleSlug,
-      tokenHash,
-    })
-    return
-  }
-  await deps.assistants.updateTokenHash(assistantId, tokenHash)
-  if (existing.status !== 'active') {
-    await deps.assistants.patch(assistantId, { status: 'active' })
-  }
+  return deps.installs.provisionAssistant(install.id, install.leaseToken, {
+    id: assistantId,
+    name: `module:${install.moduleSlug}`,
+    tokenHash,
+  })
 }
 
 // --- step: planned -> credentials_issued ------------------------------
@@ -1613,12 +1603,13 @@ export function createModuleInstallHandler(
               install.id,
               deps.encryptionKey,
             )
-            await ensureAssistantMatchesCredentials(
+            const provisioned = await ensureAssistantMatchesCredentials(
               deps,
               install,
               recovered.assistantId,
               recovered.assistantToken,
             )
+            if (!provisioned) return { kind: 'ack' }
 
             const resolved = await resolveProvider()
             if ('stop' in resolved) return resolved.stop
@@ -1712,20 +1703,26 @@ export function createModuleInstallHandler(
                 `installer: install ${install.id} reached endpoint_verified with no webhookEndpointId recorded — this is a bug, not a transient failure`,
               )
             }
-            const outcome = await tryTransition(
-              deps.installs,
-              install.id,
-              'endpoint_verified',
-              'active',
-              install.leaseToken,
-              {
-                // The credential-escrow row's recovery need ends the
-                // instant the module's real credentials are live in its
-                // own deployment — migration 032's doc comment.
-                deleteCredentialEscrow: true,
-                activateWebhookEndpointId: webhookEndpointId,
-              },
-            )
+            let outcome: TransitionOutcome
+            try {
+              outcome = await tryTransition(
+                deps.installs,
+                install.id,
+                'endpoint_verified',
+                'active',
+                install.leaseToken,
+                {
+                  // The credential-escrow row's recovery need ends the
+                  // instant the module's real credentials are live in its
+                  // own deployment — migration 032's doc comment.
+                  deleteCredentialEscrow: true,
+                  activateWebhookEndpointId: webhookEndpointId,
+                },
+              )
+            } catch (err) {
+              if (!(err instanceof WebhookEndpointMissingError)) throw err
+              return await failInstall(deps, install, 'verification_failed', 'invariant_violation')
+            }
             if ('stop' in outcome) return outcome.stop
             install = outcome.install
             continue
