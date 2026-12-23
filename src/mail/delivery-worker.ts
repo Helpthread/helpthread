@@ -9,11 +9,13 @@
  * `QueueProvider`/`SchedulerProvider` — no scheduler adapter exists, and
  * CHARTER.md §4's provider-seam discipline is why this stays a pure function
  * of its dependencies rather than reaching for a platform primitive that is
- * not wired up. Scheduling it (Vercel Cron on an interval, or a future
- * `SchedulerProvider` adapter) is a one-line call to this function.
+ * not wired up. The composition root calls it from an every-minute Vercel Cron
+ * endpoint (`DELIVERY_RETRY_PATH`, `src/composition/app.ts`).
  *
  * ## What one sweep does
  *
+ * 0. `ConversationStore.failExhaustedDeliveries` marks `'failed'` any reply
+ *    whose last attempt never recorded an outcome.
  * 1. `ConversationStore.listDeliverableThreads` selects a batch of eligible
  *    outbound rows: `delivery_status = 'failed'`, OR `'pending'` older than
  *    `staleAfterMs`, since a young `'pending'` row may just be a normal send
@@ -23,7 +25,9 @@
  *    its delivery lease. A row can be eligible in the LISTING snapshot but
  *    already claimed by the time this worker reaches it — by a concurrent
  *    keyed `sendReply` retry, or another sweep — in which case the claim
- *    returns `null` and this sweep skips it. There is no retry-the-claim
+ *    returns `null` and this sweep skips it. The claim is `automatic`, so it
+ *    also refuses a row that is no longer due, or whose conversation was
+ *    deleted since the listing. There is no retry-the-claim
  *    loop; the next sweep sees it again if it is still eligible.
  * 3. A successful claim goes to `attemptDeliveryOfClaimedThread`
  *    (`./send.ts`) — the SAME helper `sendReply`'s keyed-retry path uses —
@@ -71,6 +75,14 @@ const DEFAULT_STALE_AFTER_MS = 5 * 60_000
 /** Default cap on how many rows one sweep will attempt — a bound on a single invocation's work and blast radius, not a pagination scheme. */
 const DEFAULT_BATCH_SIZE = 50
 
+/**
+ * Default time after which one sweep stops STARTING deliveries. The function
+ * running it is killed at 50s (`maxDuration`, `vercel.json`) and one send may
+ * take 30s; being killed between the provider accepting a message and the row
+ * being marked `'sent'` is exactly what produces a duplicate email.
+ */
+const DEFAULT_START_BUDGET_MS = 15_000
+
 /** Dependencies `runDeliveryWorker` needs, injected so it stays testable against fakes/in-memory stores. */
 export interface DeliveryWorkerDeps {
   store: ConversationStore
@@ -106,17 +118,19 @@ export interface DeliveryWorkerOptions {
   leaseMs?: number
   /** Hard cap on rows attempted in this one call (default {@link DEFAULT_BATCH_SIZE}). */
   batchSize?: number
+  /** Stop starting new deliveries this long into the sweep; the rest wait for the next one (default {@link DEFAULT_START_BUDGET_MS}). */
+  startBudgetMs?: number
 }
 
 /** What one `runDeliveryWorker` call did, for logging/observability by whatever schedules it. */
 export interface DeliveryWorkerReport {
   /** Candidates for which a delivery was actually attempted (claimed successfully) — `sent + failed`. */
   attempted: number
-  /** Attempts that ended `delivery_status = 'sent'`. */
+  /** Attempts the provider accepted. The row is `'sent'` too, unless that write failed, which is logged on its own. */
   sent: number
   /** Attempts that ended `delivery_status = 'failed'` (or, rarely, left `'pending'` because even the mark-failed write failed). */
   failed: number
-  /** Eligible candidates whose lease could not be claimed (already held by a concurrent attempt) — left for a later sweep. */
+  /** Listed candidates the claim refused: held or already handled by a concurrent attempt, or in a conversation deleted since. */
   skipped: number
 }
 
@@ -134,6 +148,8 @@ export async function runDeliveryWorker(
   const staleAfterMs = options?.staleAfterMs ?? DEFAULT_STALE_AFTER_MS
   const leaseMs = options?.leaseMs ?? DEFAULT_LEASE_MS
   const batchSize = options?.batchSize ?? DEFAULT_BATCH_SIZE
+  const startBudgetMs = options?.startBudgetMs ?? DEFAULT_START_BUDGET_MS
+  const startedAt = Date.now()
 
   // Unlike before HT-101 Stage 2b-ii, the sender is no longer a single fixed
   // value known upfront — it varies per claimed row's own mailbox — so
@@ -141,6 +157,7 @@ export async function runDeliveryWorker(
   // claiming anything. It still runs before EACH row's delivery is attempted
   // (below), immediately after that row's own sender is resolved.
 
+  await deps.store.failExhaustedDeliveries()
   const candidates = await deps.store.listDeliverableThreads({ staleAfterMs, batchSize })
 
   let sent = 0
@@ -148,7 +165,11 @@ export async function runDeliveryWorker(
   let skipped = 0
 
   for (const candidate of candidates) {
-    const claimed = await deps.store.claimThreadForDelivery(candidate.id, leaseMs)
+    if (Date.now() - startedAt >= startBudgetMs) break
+
+    const claimed = await deps.store.claimThreadForDelivery(candidate.id, leaseMs, {
+      automatic: true,
+    })
     if (claimed === null) {
       skipped++
       continue

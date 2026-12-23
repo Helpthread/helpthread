@@ -274,6 +274,36 @@ describe('runDeliveryWorker', () => {
     expect(report).toEqual({ attempted: 2, sent: 2, failed: 0, skipped: 0 })
   })
 
+  it('stops starting deliveries once startBudgetMs is spent, leaving the rest unclaimed for the next sweep', async () => {
+    const { store } = await freshStore()
+    const { conversationId } = await seedConversation(store)
+    for (const n of [1, 2]) {
+      await store.appendThread(conversationId, {
+        direction: 'outbound',
+        messageId: `<ht.k1.budget${n}.sig@mail.example.test>`,
+        fromAddress: 'support@example.test',
+        bodyText: 'Slow',
+        deliveryStatus: 'failed',
+        sendEnvelope: envelope(),
+      })
+    }
+    const slow: EmailSender = {
+      maxSendMs: 30_000,
+      async send() {
+        await new Promise((resolve) => setTimeout(resolve, 1_100))
+        return {}
+      },
+    }
+
+    const report = await runDeliveryWorker(
+      { store, senderResolver: fixedSenderResolver(slow) },
+      { startBudgetMs: 1_000 },
+    )
+
+    expect(report).toEqual({ attempted: 1, sent: 1, failed: 0, skipped: 0 })
+    expect(await store.listDeliverableThreads({ staleAfterMs: 0, batchSize: 50 })).toHaveLength(1)
+  })
+
   it('a send that still fails on retry is counted as failed and left retryable', async () => {
     const { store } = await freshStore()
     const { conversationId } = await seedConversation(store)
@@ -345,6 +375,8 @@ describe('runDeliveryWorker', () => {
     expect(seeded).toMatchObject({ ok: false, reason: 'send-failed', persistedStatus: 'failed' })
     if (seeded.ok || seeded.reason !== 'send-failed') throw new Error('unreachable')
     await setCreatedAt(rawDb, seeded.threadId, new Date(Date.now() - 10 * 60_000))
+    // The failed first attempt scheduled a retry; let that wait elapse.
+    await rawDb.query('UPDATE threads SET next_delivery_attempt_at = now()')
 
     // Now race a worker sweep against a keyed replay. The worker's sender is
     // gated so we can force the interleaving deterministically: the worker

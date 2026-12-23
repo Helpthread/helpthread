@@ -3,6 +3,7 @@ import { createPgliteDb, type Db, type Queryable } from '../db/client.js'
 import { migrate } from '../db/migrate.js'
 import {
   createConversationStore,
+  DELIVERY_RETRY_BACKOFF_MINUTES,
   type NewConversation,
   type NewThread,
   type SendEnvelope,
@@ -1168,6 +1169,148 @@ describe('createConversationStore', () => {
       expect(eligible.map((t) => t.id)).not.toContain(appended.threadId)
     })
 
+    it('backs off after each claim, then stops offering the row once its automatic attempts are used up', async () => {
+      const { db, store } = await freshStore()
+      const { conversationId } = await store.createConversation(newConversation())
+      const appended = await store.appendThread(
+        conversationId,
+        newThread({ deliveryStatus: 'failed', sendEnvelope: newEnvelope() }),
+      )
+      if (!appended.ok) throw new Error('unreachable')
+      const id = appended.threadId
+      const isEligible = async () =>
+        (await store.listDeliverableThreads({ staleAfterMs: 0, batchSize: 50 })).some(
+          (t) => t.id === id,
+        )
+
+      for (const minutes of DELIVERY_RETRY_BACKOFF_MINUTES) {
+        expect(await isEligible()).toBe(true)
+        expect(await store.claimThreadForDelivery(id, 30_000)).not.toBeNull()
+        await store.releaseThreadLease(id, 'failed')
+        expect(await isEligible()).toBe(false)
+
+        // Not a minute early...
+        await db.query(
+          "UPDATE threads SET next_delivery_attempt_at = next_delivery_attempt_at - ($1::int * interval '1 minute')",
+          [minutes - 1],
+        )
+        expect(await isEligible()).toBe(false)
+        // ...and due once the full wait has passed.
+        await db.query(
+          "UPDATE threads SET next_delivery_attempt_at = next_delivery_attempt_at - interval '1 minute'",
+        )
+      }
+
+      expect(await isEligible()).toBe(true)
+      await store.claimThreadForDelivery(id, 30_000)
+      await store.releaseThreadLease(id, 'failed')
+      const [row] = await db.query<{ parked: boolean }>(
+        "SELECT next_delivery_attempt_at = 'infinity' AS parked FROM threads WHERE id = $1",
+        [id],
+      )
+      expect(row.parked).toBe(true)
+      expect(await isEligible()).toBe(false)
+
+      // An Agent's own resend is never blocked by the schedule.
+      expect(await store.claimThreadForDelivery(id, 30_000)).not.toBeNull()
+    })
+
+    it('counts a claim whose outcome was never recorded, so a crashing send cannot loop', async () => {
+      const { db, store } = await freshStore()
+      const { conversationId } = await store.createConversation(newConversation())
+      const appended = await store.appendThread(
+        conversationId,
+        newThread({ sendEnvelope: newEnvelope() }),
+      )
+      if (!appended.ok) throw new Error('unreachable')
+      await store.claimThreadForDelivery(appended.threadId, 30_000)
+      // The process died: the lease expires with the row still 'pending'.
+      await db.query("UPDATE threads SET claimed_until = now() - interval '1 second'")
+
+      expect(await store.listDeliverableThreads({ staleAfterMs: 0, batchSize: 50 })).toEqual([])
+    })
+
+    it('an automatic claim refuses a reply that stopped being due after it was listed; an Agent retry does not', async () => {
+      const { store } = await freshStore()
+      const { conversationId } = await store.createConversation(newConversation())
+      const appended = await store.appendThread(
+        conversationId,
+        newThread({ deliveryStatus: 'failed', sendEnvelope: newEnvelope() }),
+      )
+      if (!appended.ok) throw new Error('unreachable')
+      const id = appended.threadId
+      const automatic = { automatic: true }
+
+      expect(await store.claimThreadForDelivery(id, 30_000, automatic)).not.toBeNull()
+      await store.releaseThreadLease(id, 'failed')
+      expect(await store.claimThreadForDelivery(id, 30_000, automatic)).toBeNull()
+      expect(await store.claimThreadForDelivery(id, 30_000)).not.toBeNull()
+    })
+
+    it('an automatic claim refuses a reply whose conversation was deleted after it was listed', async () => {
+      const { store } = await freshStore()
+      const { conversationId } = await store.createConversation(newConversation())
+      const appended = await store.appendThread(
+        conversationId,
+        newThread({ deliveryStatus: 'failed', sendEnvelope: newEnvelope() }),
+      )
+      if (!appended.ok) throw new Error('unreachable')
+      await store.deleteConversation(conversationId)
+
+      expect(
+        await store.claimThreadForDelivery(appended.threadId, 30_000, { automatic: true }),
+      ).toBeNull()
+    })
+
+    it('failExhaustedDeliveries marks only a reply whose last attempt never recorded an outcome', async () => {
+      const { db, store } = await freshStore()
+      const { conversationId } = await store.createConversation(newConversation())
+      const appended = await store.appendThread(
+        conversationId,
+        newThread({ sendEnvelope: newEnvelope() }),
+      )
+      if (!appended.ok) throw new Error('unreachable')
+      const crash = () =>
+        db.query("UPDATE threads SET claimed_until = now() - interval '1 second' WHERE id = $1", [
+          appended.threadId,
+        ])
+
+      for (let i = 0; i < DELIVERY_RETRY_BACKOFF_MINUTES.length; i++) {
+        await store.claimThreadForDelivery(appended.threadId, 30_000)
+        await crash()
+      }
+      expect(await store.failExhaustedDeliveries()).toBe(0)
+
+      await store.claimThreadForDelivery(appended.threadId, 30_000)
+      expect(await store.failExhaustedDeliveries()).toBe(0) // still in flight
+      await crash()
+      expect(await store.failExhaustedDeliveries()).toBe(1)
+      const [row] = await db.query<{ delivery_status: string }>(
+        'SELECT delivery_status FROM threads WHERE id = $1',
+        [appended.threadId],
+      )
+      expect(row.delivery_status).toBe('failed')
+
+      // Replies parked by migration 035 were never tried on this schedule.
+      await db.query(
+        "UPDATE threads SET delivery_status = 'pending', delivery_attempts = 0 WHERE id = $1",
+        [appended.threadId],
+      )
+      expect(await store.failExhaustedDeliveries()).toBe(0)
+    })
+
+    it('excludes a failed reply in a deleted conversation', async () => {
+      const { store } = await freshStore()
+      const { conversationId } = await store.createConversation(newConversation())
+      await store.appendThread(
+        conversationId,
+        newThread({ deliveryStatus: 'failed', sendEnvelope: newEnvelope() }),
+      )
+      await store.deleteConversation(conversationId)
+
+      expect(await store.listDeliverableThreads({ staleAfterMs: 0, batchSize: 50 })).toEqual([])
+    })
+
     it('respects batchSize as a hard cap, ordered oldest-created_at-first', async () => {
       const { db, store } = await freshStore()
       const { conversationId } = await store.createConversation(newConversation())
@@ -1747,6 +1890,36 @@ describe('createConversationStore', () => {
           bodyText: 'Original draft body.',
         })
         expect(resolved.draftResolvedAt).toBeInstanceOf(Date)
+      })
+
+      it('approve makes the reply retryable, even when the previous release wrote the draft', async () => {
+        const { store, db } = await freshStore()
+        const assistantId = await createTestAssistant(db)
+        const agentId = await createTestAgent(db)
+        const { conversationId } = await store.createConversation(newConversation())
+        const draft = await store.appendDraft(conversationId, {
+          assistantId,
+          bodyText: 'Drafted before the upgrade.',
+          idempotencyKey: 'approve-old-draft',
+        })
+        if (!draft.ok) throw new Error('unreachable')
+        await db.query('UPDATE threads SET next_delivery_attempt_at = DEFAULT WHERE id = $1', [
+          draft.threadId,
+        ])
+
+        await store.resolveDraft({
+          action: 'approve',
+          threadId: draft.threadId,
+          resolvedByAgentId: agentId,
+          messageId: '<ht.k1.c1.t2.sig@mail.example.test>',
+          sendEnvelope: testEnvelope,
+          inReplyTo: null,
+          edited: false,
+        })
+        await store.setThreadDeliveryStatus(draft.threadId, 'failed')
+
+        const due = await store.listDeliverableThreads({ staleAfterMs: 0, batchSize: 50 })
+        expect(due.map((t) => t.id)).toEqual([draft.threadId])
       })
 
       it('approve on a CLOSED conversation reopens it to active (HT-70 — the normal reply-reopen rule applies at approval time)', async () => {

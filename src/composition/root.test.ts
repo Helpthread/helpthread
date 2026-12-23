@@ -19,6 +19,7 @@ import { createPgliteDb } from '../db/client.js'
 import { migrate } from '../db/migrate.js'
 import type { BlobStore } from '../providers/index.js'
 import { createAgentStore } from '../store/agents.js'
+import { createConversationStore } from '../store/conversations.js'
 import type { AppConfig } from './config.js'
 import { buildApp } from './root.js'
 
@@ -276,6 +277,40 @@ describe('buildApp — end-to-end wiring over PGlite', () => {
     const body = (await res.json()) as { ok: boolean; report: { total: number } }
     expect(body.ok).toBe(true)
     expect(body.report.total).toBe(0)
+  })
+
+  it('drives the delivery-retry cron endpoint: a failed reply is picked up by the scheduled sweep', async () => {
+    const store = createConversationStore(db)
+    const { conversationId } = await store.createConversation({
+      subject: 'Help',
+      customerEmail: 'customer@example.test',
+      firstMessage: {
+        direction: 'inbound',
+        messageId: '<delivery-retry-inbound@customer.example.test>',
+        fromAddress: 'customer@example.test',
+        bodyText: 'Hi',
+      },
+    })
+    const reply = await store.appendThread(conversationId, {
+      direction: 'outbound',
+      messageId: '<delivery-retry-reply@mail.example.test>',
+      fromAddress: 'support@example.test',
+      bodyText: 'Hello',
+      deliveryStatus: 'failed',
+      sendEnvelope: { to: ['customer@example.test'], subject: 'Re: Help' },
+    })
+    if (!reply.ok) throw new Error('unreachable')
+
+    const res = await handler(
+      new Request(`${ORIGIN}/api/v1/internal/cron/delivery-retry`, {
+        headers: { Authorization: `Bearer ${CRON_SECRET}` },
+      }),
+    )
+    expect(res.status).toBe(200)
+    // No mailbox is connected here, so the attempt itself fails — what this
+    // proves is that the cron reaches the real worker, store and resolver.
+    const body = (await res.json()) as { report: { attempted: number; failed: number } }
+    expect(body.report).toMatchObject({ attempted: 1, failed: 1 })
   })
 
   it('rejects the imap-fetch cron endpoint with a wrong cron secret → 401', async () => {

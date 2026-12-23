@@ -99,7 +99,9 @@ retry paths assert `maxSendMs < leaseMs` before claiming a row
 (`assertLeaseExceedsSenderBound`, `src/mail/send.ts`) — a violating combination throws up
 front, claiming and sending nothing.
 
-**Delivery is at-least-once, not at-most-once.** The idempotency key, envelope snapshot, and
+**A send can be repeated; it is not guaranteed to arrive.** Retries make delivery at-least-once
+rather than at-most-once whenever the provider accepts the message, but if it refuses every
+attempt the reply ends `failed`, undelivered. The idempotency key, envelope snapshot, and
 lease close off *spurious* re-sends, but none of them lets the engine observe what the
 provider did with a send it already accepted. The residual case: the provider accepts the
 message — the customer's mailbox already has it — and then the write marking the row `'sent'`
@@ -116,9 +118,23 @@ de-duplicates on the outbound `Message-ID`** (§4).
 adapter exists yet; §5). One call selects a bounded batch of eligible rows (`delivery_status
 = 'failed'`, or `'pending'` older than a staleness threshold, with a free lease and a stored
 envelope — rows predating the envelope snapshot are left for manual handling rather than
-guessed at), claims each in turn, and retries via the same "rebuild `OutboundEmail` from the
-row, send, mark" helper a keyed `sendReply` retry uses. Wiring a real schedule around it is
-deferred; at that point it is a one-line call, not a rewrite.
+guessed at, and rows in a deleted conversation are skipped), claims each in turn, and retries via the same "rebuild `OutboundEmail` from the
+row, send, mark" helper a keyed `sendReply` retry uses. An every-minute Vercel Cron calls it
+(`GET /api/v1/internal/cron/delivery-retry`).
+
+**Automatic retries back off and stop.** Each claim counts as an attempt and schedules the next
+one 5 minutes, 30 minutes, 2 hours, 6 hours, then 12 hours later; after that the row is never
+retried automatically and stays `failed`; if the last attempt recorded no outcome, the next sweep
+marks it `failed` once its lease expires. A replay with the reply's original idempotency key still
+sends it. An approved draft has no such replay: once it is `failed`, an Agent has to write a new
+reply. The cap exists because a send that reported failure may have been accepted, so unbounded
+retries could deliver one reply many times. Attempts are counted at claim, not at outcome, so a
+send that crashes the process still uses one up. Replies already unsent when this schedule
+shipped (migration 035) are not picked up automatically: they may be months old. Nor are replies
+written by the previous release while a deploy finishes or after a rollback. That holds until an
+Agent retries one, which puts it on the schedule like any other reply. The worker's claim checks
+again that the reply is still due and its conversation not deleted, so a change since the listing
+is respected.
 
 ## 4. What a sender provider must guarantee
 
@@ -193,9 +209,7 @@ that does not strictly exceed it.
 Deliberately narrow; each deferral has a named later home:
 
 - **Synchronous send only** — persist→send→mark runs inline within one `sendReply` call.
-  Retrying a stuck row is covered (§3a); what's deferred is wiring a real *schedule* around
-  that sweep (Vercel Cron, or a future `SchedulerProvider` adapter). Today it is only invoked
-  directly, never on a timer.
+  Retrying a stuck row is a separate scheduled sweep (§3a).
 - **Reply to an existing conversation only.** Agent-*initiated* new conversations are a
   separate later flow.
 - **`In-Reply-To`/`References` are caller-supplied ANCESTOR ids** (from the inbound message

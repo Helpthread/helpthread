@@ -92,6 +92,9 @@ export const OUTBOX_DRAIN_PATH = '/api/v1/internal/outbox/drain'
 /** `GET` (Vercel Cron) → the snooze wake pass (HT-77; `src/mail/snooze-wake.ts`): flip due `pending`+snoozed conversations back to `active`. A SEPARATE dedicated endpoint, same every-minute cadence as {@link QUEUE_DRAIN_PATH}/{@link OUTBOX_DRAIN_PATH} — a snooze is a user-visible timer, so it deserves the same promptness as outbound delivery, not the once-daily cadence {@link WATCH_MAINTENANCE_PATH} uses for infrastructure upkeep. */
 export const SNOOZE_WAKE_PATH = '/api/v1/internal/cron/snooze-wake'
 
+/** `GET` (Vercel Cron) → one outbound delivery-retry sweep (`runDeliveryWorker`, `src/mail/delivery-worker.ts`): resend replies whose earlier attempt failed or never finished, on the store's backoff schedule. */
+export const DELIVERY_RETRY_PATH = '/api/v1/internal/cron/delivery-retry'
+
 /**
  * `GET` (an HTTP monitor, or an operator's curl) → the point-in-time
  * {@link HealthReport} (`./health.ts`; HT-44, runbook Part G). Same
@@ -119,6 +122,8 @@ export interface AppHandlerDeps {
   runReconcileSweep: () => Promise<unknown>
   /** Run one IMAP scheduled-fetch sweep ({@link IMAP_FETCH_PATH}); returns a JSON-serializable report for the response body + logs. */
   runImapFetch: () => Promise<unknown>
+  /** Run one outbound delivery-retry sweep ({@link DELIVERY_RETRY_PATH}); returns a JSON-serializable report for the response body + logs. */
+  runDeliveryRetry: () => Promise<unknown>
   /** Assemble the health report (`./health.ts`) — the {@link HEALTH_PATH} endpoint's work. */
   runHealthCheck: () => Promise<HealthReport>
   /**
@@ -210,6 +215,16 @@ export function createAppHandler(deps: AppHandlerDeps): (request: Request) => Pr
         deps.cronSecret,
         'imap-fetch',
         deps.runImapFetch,
+        undefined,
+        deps.checkSchemaSkew,
+      )
+    }
+    if (pathname === DELIVERY_RETRY_PATH) {
+      return handleCronEndpoint(
+        request,
+        deps.cronSecret,
+        'delivery-retry',
+        deps.runDeliveryRetry,
         undefined,
         deps.checkSchemaSkew,
       )
