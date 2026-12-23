@@ -47,6 +47,7 @@ describe('Module setup API', () => {
     const webAuthnStore = createWebAuthnStore(database)
     const providers = [createPasswordAuthProvider({ agentStore })]
     const connections = createVercelConnectionStore(database, VERCEL_KEY)
+    const consumeStepUpToken = vi.fn(webAuthnStore.consumeStepUpToken)
     const checkVercelConnection = vi.fn(async (): Promise<VercelConnectionCheck> => 'ok')
     const sender: EmailSender = { maxSendMs: 30_000, send: async () => ({}) }
     const api = createInboxApi({
@@ -83,7 +84,7 @@ describe('Module setup API', () => {
               db: database,
               connections,
               license: createModuleLicenseStore(database, LICENSE_KEY),
-              stepUp: { store: webAuthnStore, keyring: KEYRING },
+              stepUp: { store: { consumeStepUpToken }, keyring: KEYRING },
               checkVercelConnection,
             },
           }),
@@ -137,6 +138,7 @@ describe('Module setup API', () => {
       db: database,
       admin,
       connections,
+      consumeStepUpToken,
       checkVercelConnection,
       createAgent,
       call,
@@ -224,6 +226,36 @@ describe('Module setup API', () => {
     expect(res.status).toBe(403)
     expect(await t.connections.getActive()).toBeNull()
     expect(await t.events()).toEqual([])
+  })
+
+  it('makes no other change for an admin who lost the role after confirming it', async () => {
+    const t = await setup()
+    await t.call('PUT', '/modules/hosting', {
+      ...HOSTING,
+      stepUpToken: await t.stepUp('modules.hosting.connect'),
+    })
+    await t.call('PUT', '/modules/license', {
+      licenseKey: LICENSE,
+      stepUpToken: await t.stepUp('modules.license.set'),
+    })
+    const before = await t.call('GET', '/modules/setup')
+
+    for (const [method, path, operation] of [
+      ['DELETE', '/modules/hosting', 'modules.hosting.disconnect'],
+      ['PUT', '/modules/license', 'modules.license.set'],
+      ['DELETE', '/modules/license', 'modules.license.remove'],
+    ] as const) {
+      const stepUpToken = await t.stepUp(operation)
+      t.consumeStepUpToken.mockImplementationOnce(async () => {
+        await t.db.query("UPDATE agents SET role = 'agent' WHERE id = $1", [t.admin])
+        return true
+      })
+      const res = await t.call(method, path, { licenseKey: 'htl_SECRET_another_one', stepUpToken })
+      expect([method, path, res.status]).toEqual([method, path, 403])
+      await t.db.query("UPDATE agents SET role = 'admin' WHERE id = $1", [t.admin])
+    }
+    expect((await t.call('GET', '/modules/setup')).json).toEqual(before.json)
+    expect(await t.events()).toHaveLength(2)
   })
 
   it('refuses to delete the Agent who connected hosting, even after disconnecting', async () => {

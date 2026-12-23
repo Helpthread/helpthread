@@ -11,7 +11,7 @@
 
 import { createHash } from 'node:crypto'
 import { verifyStepUpToken } from '../auth/webauthn-token.js'
-import type { Db } from '../db/client.js'
+import type { Db, Queryable } from '../db/client.js'
 import type { Keyring } from '../mail/reply-token.js'
 import type { VercelConnectionCheck } from '../modules/deploy/vercel-adapter.js'
 import type { AgentRecord } from '../store/agents.js'
@@ -107,6 +107,24 @@ async function authorizeChange(
   }
 }
 
+/** Whether `agentId` is an active admin right now, holding that true until `tx` ends. */
+export async function isStillAdmin(tx: Queryable, agentId: string): Promise<boolean> {
+  const rows = await tx.query(
+    "SELECT 1 FROM agents WHERE id = $1 AND role = 'admin' AND status = 'active' FOR SHARE",
+    [agentId],
+  )
+  return rows.length > 0
+}
+
+/**
+ * Changes of hosting take turns: whoever holds this until its `tx` ends sees
+ * everything the one before it did. Locking the connection's row wouldn't do,
+ * because replacing the connection makes a new row.
+ */
+export async function takeHostingTurn(tx: Queryable): Promise<void> {
+  await tx.query("SELECT pg_advisory_xact_lock(hashtext('helpthread:module-hosting'))")
+}
+
 // --- wire shape ----------------------------------------------------------
 
 function toHostingJson(connection: VercelConnectionRecord) {
@@ -181,11 +199,8 @@ export async function handlePutModuleHosting(
   const tokenFingerprint = fingerprintOfToken(token)
   const connection = await deps.db.transaction(async (tx) => {
     // Asking Vercel can take a while. The admin may have lost the role meanwhile.
-    const stillAdmin = await tx.query(
-      "SELECT 1 FROM agents WHERE id = $1 AND role = 'admin' AND status = 'active' FOR SHARE",
-      [auth.agent.id],
-    )
-    if (stillAdmin.length === 0) return null
+    if (!(await isStillAdmin(tx, auth.agent.id))) return null
+    await takeHostingTurn(tx)
     const current = await deps.connections.getActive(tx)
     if (current !== null) await deps.connections.revoke(current.id, tx)
     const created = await deps.connections.connect(
@@ -218,17 +233,20 @@ export async function handleDeleteModuleHosting(
   if (auth instanceof Response) return auth
   if (!(await auth.consumeStepUp())) return STEP_UP_REQUIRED()
 
-  await deps.db.transaction(async (tx) => {
+  const refusal = await deps.db.transaction(async (tx) => {
+    if (!(await isStillAdmin(tx, auth.agent.id))) return ADMIN_REQUIRED()
+    await takeHostingTurn(tx)
     const current = await deps.connections.getActive(tx)
     // `false`: another admin disconnected it first, and that is already recorded.
-    if (current === null || !(await deps.connections.revoke(current.id, tx))) return
+    if (current === null || !(await deps.connections.revoke(current.id, tx))) return null
     await recordModuleAdminEvent(tx, {
       agentId: auth.agent.id,
       action: 'hosting_disconnected',
       detail: { teamId: current.teamId, tokenFingerprint: current.tokenFingerprint },
     })
+    return null
   })
-  return noContent()
+  return refusal ?? noContent()
 }
 
 // --- /api/v1/modules/license ----------------------------------------------
@@ -249,6 +267,7 @@ export async function handlePutModuleLicense(
 
   if (!(await auth.consumeStepUp())) return STEP_UP_REQUIRED()
   const license = await deps.db.transaction(async (tx) => {
+    if (!(await isStillAdmin(tx, auth.agent.id))) return null
     const stored = await deps.license.store(licenseKey, tx)
     await recordModuleAdminEvent(tx, {
       agentId: auth.agent.id,
@@ -257,6 +276,7 @@ export async function handlePutModuleLicense(
     })
     return stored
   })
+  if (license === null) return ADMIN_REQUIRED()
   return json(200, { license: toLicenseJson(license) })
 }
 
@@ -270,10 +290,12 @@ export async function handleDeleteModuleLicense(
   if (auth instanceof Response) return auth
   if (!(await auth.consumeStepUp())) return STEP_UP_REQUIRED()
 
-  await deps.db.transaction(async (tx) => {
+  const refusal = await deps.db.transaction(async (tx) => {
+    if (!(await isStillAdmin(tx, auth.agent.id))) return ADMIN_REQUIRED()
     const removed = await deps.license.delete(tx)
-    if (!removed) return
+    if (!removed) return null
     await recordModuleAdminEvent(tx, { agentId: auth.agent.id, action: 'license_removed' })
+    return null
   })
-  return noContent()
+  return refusal ?? noContent()
 }
