@@ -108,7 +108,9 @@ export type UpdateAgentResult =
   | { ok: false; reason: 'not_found' | 'last_admin' }
 
 /** The outcome of {@link AgentStore.deleteAgent}. */
-export type DeleteAgentResult = { ok: true } | { ok: false; reason: 'not_found' | 'last_admin' }
+export type DeleteAgentResult =
+  | { ok: true }
+  | { ok: false; reason: 'not_found' | 'last_admin' | 'connected_hosting' }
 
 /**
  * The outcome of {@link AgentStore.replaceAgentMailboxAccess} (spec §3.4/§6):
@@ -197,6 +199,9 @@ export interface AgentStore {
    * cheap "obviously safe" fast path worth special-casing here, since a
    * delete's effect on the admin set depends on the row's CURRENT
    * role/status, which this method must read under the lock anyway.
+   *
+   * Refused with `'connected_hosting'` for an Agent who ever connected the
+   * module hosting account: migration 030 keeps that attribution for good.
    */
   deleteAgent(id: string): Promise<DeleteAgentResult>
 
@@ -551,6 +556,11 @@ export function createAgentStore(db: Db): AgentStore {
             return { ok: false, reason: 'last_admin' }
           }
         }
+        const connected = await tx.query(
+          'SELECT 1 FROM vercel_connections WHERE connected_by_agent_id = $1 LIMIT 1',
+          [id],
+        )
+        if (connected.length > 0) return { ok: false, reason: 'connected_hosting' }
         await tx.query('DELETE FROM agents WHERE id = $1', [id])
         return { ok: true }
       })

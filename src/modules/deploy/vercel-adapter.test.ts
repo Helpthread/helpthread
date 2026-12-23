@@ -307,6 +307,19 @@ describe('createVercelDeployProvider — redirect refusal', () => {
     )
   })
 
+  it('refuses a redirect to the right host over plain HTTP, without sending the token there', async () => {
+    const redirect = new Response(null, {
+      status: 302,
+      headers: { location: 'http://api.vercel.com/v11/projects' },
+    })
+    const { fetchImpl, calls } = mockFetch([redirect])
+    const provider = createVercelDeployProvider(baseConfig(fetchImpl))
+    await expect(provider.createProject({ teamId: TEAM_ID, name: 'ht-module-x' })).rejects.toThrow(
+      /not HTTPS/,
+    )
+    expect(calls).toHaveLength(1)
+  })
+
   it('follows a single same-host redirect', async () => {
     const redirect = new Response(null, {
       status: 302,

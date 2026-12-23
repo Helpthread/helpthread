@@ -372,6 +372,12 @@ async function vercelFetch(
       throw new VercelAdapterError('vercel-adapter: redirect response is missing a Location header')
     }
     const target = new URL(location, url)
+    // The redirected request carries the token, so it must never leave TLS.
+    if (target.protocol !== 'https:') {
+      throw new VercelAdapterError(
+        'vercel-adapter: refusing to follow a redirect that is not HTTPS',
+      )
+    }
     if (!ALLOWED_REDIRECT_HOSTS.has(target.hostname)) {
       throw new VercelAdapterError(
         `vercel-adapter: refusing to follow a redirect to disallowed host '${target.hostname}'`,

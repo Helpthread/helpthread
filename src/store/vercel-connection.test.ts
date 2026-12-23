@@ -97,8 +97,9 @@ describe('VercelConnectionStore', () => {
       connectedByAgentId: agentId,
     })
 
-    await store.revoke(first.id)
+    expect(await store.revoke(first.id)).toBe(true)
     expect(await store.getActive()).toBeNull()
+    expect(await store.revoke(first.id)).toBe(false)
 
     const second = await store.connect({
       teamId: 'team_second',

@@ -215,6 +215,12 @@ export async function handlePutModuleHosting(
   if (!(await auth.consumeStepUp())) return STEP_UP_REQUIRED()
   const tokenFingerprint = fingerprintOfToken(token)
   const connection = await deps.db.transaction(async (tx) => {
+    // Asking Vercel can take a while. The admin may have lost the role meanwhile.
+    const stillAdmin = await tx.query(
+      "SELECT 1 FROM agents WHERE id = $1 AND role = 'admin' AND status = 'active' FOR SHARE",
+      [auth.agent.id],
+    )
+    if (stillAdmin.length === 0) return null
     const current = await deps.connections.getActive(tx)
     if (current !== null) await deps.connections.revoke(current.id, tx)
     const created = await deps.connections.connect(
@@ -228,6 +234,7 @@ export async function handlePutModuleHosting(
     })
     return created
   })
+  if (connection === null) return ADMIN_REQUIRED()
   return json(200, { hosting: toHostingJson(connection) })
 }
 
@@ -250,8 +257,8 @@ export async function handleDeleteModuleHosting(
 
   await deps.db.transaction(async (tx) => {
     const current = await deps.connections.getActive(tx)
-    if (current === null) return
-    await deps.connections.revoke(current.id, tx)
+    // `false`: another admin disconnected it first, and that is already recorded.
+    if (current === null || !(await deps.connections.revoke(current.id, tx))) return
     await recordModuleAdminEvent(tx, {
       agentId: auth.agent.id,
       action: 'hosting_disconnected',

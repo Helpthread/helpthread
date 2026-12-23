@@ -91,4 +91,9 @@ Removing either one doesn't stop modules that are already running. It also
 doesn't revoke the token at Vercel, so delete it there too.
 
 Each change is recorded permanently in the `module_admin_events` table with who
-made it and when, by fingerprint only.
+made it and when, by fingerprint only. If the Agent who made a change is later
+deleted, the record keeps what changed and when, but no longer says who.
+
+An Agent who has ever connected a Vercel team can't be deleted, so there is
+always a record of who did. `DELETE /api/v1/agents/{id}` answers `409 conflict`.
+Disable that Agent instead.
