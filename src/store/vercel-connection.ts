@@ -169,10 +169,10 @@ export interface VercelConnectionStore {
    * Stamp `revoked_at = now()` on `id`, freeing migration 030's partial
    * unique index to accept a new active connection. Idempotent: revoking an
    * already-revoked connection is a no-op (its `revoked_at` is left as
-   * originally recorded, not bumped to `now()` again). Throws if `id`
-   * doesn't exist.
+   * originally recorded, not bumped to `now()` again). Resolves to whether
+   * this call is the one that revoked it. Throws if `id` doesn't exist.
    */
-  revoke(id: string, tx?: Queryable): Promise<void>
+  revoke(id: string, tx?: Queryable): Promise<boolean>
 }
 
 /**
@@ -271,6 +271,7 @@ export function createVercelConnectionStore(db: Db, encryptionKey: Buffer): Verc
           throw new Error(`vercel-connection: no connection with id ${id}`)
         }
       }
+      return rows.length > 0
     },
   }
 }

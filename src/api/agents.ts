@@ -603,7 +603,7 @@ export async function handlePatchAgent(
 
 // --- DELETE /api/v1/agents/{id} ----------------------------------------------
 
-/** `DELETE /api/v1/agents/{id}` (spec §6) — admin only, hard delete. Last active admin → `409 conflict`. */
+/** `DELETE /api/v1/agents/{id}` (spec §6) — admin only, hard delete. Last active admin, or an Agent who connected module hosting → `409 conflict`. */
 export async function handleDeleteAgent(
   id: string,
   actingAgent: AgentRecord | null,
@@ -616,6 +616,13 @@ export async function handleDeleteAgent(
   const result = await deps.store.deleteAgent(id)
   if (!result.ok) {
     if (result.reason === 'not_found') return NOT_FOUND()
+    if (result.reason === 'connected_hosting') {
+      return apiError(
+        409,
+        'conflict',
+        'This Agent connected Helpthread to Vercel, and that record is kept. Disable them instead.',
+      )
+    }
     return apiError(409, 'conflict', 'This would leave the deployment with no active admin.')
   }
   return noContent()
