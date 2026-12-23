@@ -98,8 +98,8 @@ interface AttachmentView {
 
 **Status semantics (v1.1).** `active` is the working state — inbound mail creates
 conversations `active` (with one exception below), and v1.0's `open` rows migrate to
-`active`. `pending` means an Agent parked the conversation awaiting something outside the
-inbox; nothing sets it automatically in v1, and it still counts as open work (§3a).
+`active`. `pending` means an Agent (or an Assistant with `canTriage`) parked the conversation
+awaiting something outside the inbox; nothing sets it automatically in v1, and it still counts as open work (§3a).
 `closed` is resolved. `spam` is junk an Agent threw out — **or, since 2026-08-02, a
 brand-new conversation filed as junk at intake because the transport's own classifier
 already called it spam** ([spam-classification.md](../mail/spam-classification.md) §4).

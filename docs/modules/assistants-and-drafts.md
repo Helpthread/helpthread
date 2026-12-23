@@ -125,6 +125,10 @@ It adds exactly two routes, and takes effect on the next request:
 - `PATCH /api/v1/conversations/{id}` — status, including closing, marking as
   spam, and snoozing.
 
+Tags are free text, and every webhook subscribed to
+`conversation.tags_changed` receives them. A module that puts customer
+details in a tag sends them to those webhooks too, so use short labels only.
+
 It is off unless an admin turns it on. Never give a module the deployment's
 service token to get around this: that token can do everything.
 
