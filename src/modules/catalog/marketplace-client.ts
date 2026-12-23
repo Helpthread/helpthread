@@ -220,7 +220,7 @@ export type SafeFetchFn = (
 ) => Promise<SafeHttpResponse>
 
 /** Longest one request may take. Without it a stalled marketplace holds the caller until the platform kills it. */
-const FETCH_TIMEOUT_MS = 20_000
+const FETCH_TIMEOUT_MS = 14_000
 
 /**
  * Default {@link SafeFetchFn}: resolve-then-connect SSRF pinning

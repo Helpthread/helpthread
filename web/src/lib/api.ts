@@ -93,7 +93,7 @@ export class ApiError extends Error {
 const REQUEST_TIMEOUT_MS = 15_000
 /** Connecting Vercel waits on a check the engine gives Vercel 30 seconds to answer. */
 const HOSTING_TIMEOUT_MS = 35_000
-/** Starting an install waits on two marketplace requests the engine gives 20 seconds each. */
+/** Starting an install waits on three marketplace requests the engine gives 14 seconds each. */
 const INSTALL_TIMEOUT_MS = 45_000
 
 /**
