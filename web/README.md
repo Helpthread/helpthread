@@ -32,6 +32,10 @@ there:
   Next's Edge runtime — hence Web Crypto (`crypto.subtle`) rather than
   `node:crypto` for the cookie's HMAC.
 
+Behind a proxy other than Vercel's, make it overwrite `x-real-ip` with the
+browser's address. The sign-in limits depend on it
+(`specs/auth/agents-and-auth.md` §9).
+
 `HELPTHREAD_UI_PASSWORD` (the former shared operator password) is
 **retired** (`specs/auth/agents-and-auth.md` §8) — replaced by real
 per-Agent accounts. There is no env-var password anymore: on a fresh

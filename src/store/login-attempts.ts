@@ -17,9 +17,18 @@
  *
  * ## Counted before the password is checked
  *
- * `begin` takes a slot up front and `succeed` gives it back. Counting only
- * after a failure would let any number of parallel guesses through before the
- * first one was recorded.
+ * `begin` takes a slot up front and the decision's `succeed` gives it back.
+ * Counting only after a failure would let any number of parallel guesses
+ * through before the first one was recorded. `succeed` touches only the
+ * windows `begin` counted in: a slow sign-in that outlives its window gives
+ * nothing back to the next one.
+ *
+ * ## Step-up has its own account counters
+ *
+ * An Agent who is already signed in confirms their password to add a passkey.
+ * Those tries are counted apart from sign-in's, so a stranger who blocks an
+ * account's sign-in cannot also block this. A stolen session still can't guess
+ * freely, because step-up has the same limits.
  *
  * ## No account oracle, no readable identities
  *
@@ -38,13 +47,24 @@ const WINDOW_MINUTES = 15
 /** Attempts allowed per window for each counter (module doc). A shared office address gets room for several Agents mistyping at once. */
 export const LOGIN_LIMITS = { address: 50, accountAndAddress: 10, account: 100 } as const
 
-export type LoginAttemptDecision = { allowed: true } | { allowed: false; retryAfterSeconds: number }
+export type LoginAttemptDecision =
+  | {
+      allowed: true
+      /** Call when the password was correct: clears this machine's count for the account, and gives the slot back on the shared counters. */
+      succeed(): Promise<void>
+    }
+  | { allowed: false; retryAfterSeconds: number }
+
+/** What the password is being checked for (module doc). */
+export type LoginAttemptPurpose = 'sign-in' | 'step-up'
 
 export interface LoginAttemptStore {
   /** Count one attempt, and say whether the password may be checked at all. `clientIp` is `null` when unknown; only the per-account limit applies then. */
-  begin(email: string, clientIp: string | null): Promise<LoginAttemptDecision>
-  /** The attempt `begin` allowed was a correct password: clear this machine's count for the account, and give the slot back on the shared counters. */
-  succeed(email: string, clientIp: string | null): Promise<void>
+  begin(
+    email: string,
+    clientIp: string | null,
+    purpose: LoginAttemptPurpose,
+  ): Promise<LoginAttemptDecision>
 }
 
 /** An IPv6 customer is routinely handed a whole /64, so the counter covers the prefix rather than one of its 2^64 addresses. Anything that is not an IP address is treated as unknown. */
@@ -52,41 +72,50 @@ function addressKey(clientIp: string | null): string | null {
   if (clientIp === null) return null
   const version = isIP(clientIp)
   if (version === 0) return null
-  return version === 4 ? clientIp : expandIpv6(clientIp).slice(0, 4).join(':')
+  if (version === 4) return clientIp
+  const groups = expandIpv6(clientIp)
+  // `::ffff:203.0.113.7` is an IPv4 client seen through an IPv6 socket. Its /64
+  // is the same for every IPv4 address, so key on the address inside it.
+  if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
+    return [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff].join('.')
+  }
+  return groups.slice(0, 4).join(':')
 }
 
 function digest(...parts: string[]): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 }
 
-function countersFor(email: string, clientIp: string | null) {
+function countersFor(email: string, clientIp: string | null, purpose: LoginAttemptPurpose) {
   const account = email.trim().toLowerCase()
   const address = addressKey(clientIp)
   return {
-    account: digest('account', account),
+    account: digest('account', purpose, account),
     address: address === null ? null : digest('address', address),
-    accountAndAddress: address === null ? null : digest('account+address', account, address),
+    accountAndAddress:
+      address === null ? null : digest('account+address', purpose, account, address),
   }
 }
 
 export function createLoginAttemptStore(db: Db): LoginAttemptStore {
-  /** Count one attempt against `key`; returns seconds to wait when that exceeds `limit`, else `null`. One statement, so parallel attempts serialize on the row. */
-  async function take(key: string, limit: number): Promise<number | null> {
-    const [row] = await db.query<{ attempts: number; retry_after: number }>(
+  /** Count one attempt against `key`. `window` identifies the window it was counted in. One statement, so parallel attempts serialize on the row. */
+  async function take(key: string) {
+    const [row] = await db.query<{ attempts: number; retry_after: number; window: string }>(
       `INSERT INTO login_attempts AS l (key, attempts, window_ends_at)
        VALUES ($1, 1, now() + interval '${WINDOW_MINUTES} minutes')
        ON CONFLICT (key) DO UPDATE SET
          attempts = CASE WHEN l.window_ends_at <= now() THEN 1 ELSE l.attempts + 1 END,
          window_ends_at = CASE WHEN l.window_ends_at <= now()
            THEN excluded.window_ends_at ELSE l.window_ends_at END
-       RETURNING attempts, ceil(extract(epoch FROM window_ends_at - now()))::int AS retry_after`,
+       RETURNING attempts, ceil(extract(epoch FROM window_ends_at - now()))::int AS retry_after,
+         window_ends_at::text AS window`,
       [key],
     )
-    return row.attempts > limit ? Math.max(1, row.retry_after) : null
+    return row
   }
 
   return {
-    async begin(email, clientIp) {
+    async begin(email, clientIp, purpose) {
       // SKIP LOCKED: two sweeps deleting the same rows in a different order
       // would otherwise deadlock, and fail a sign-in.
       await db.query(
@@ -95,27 +124,29 @@ export function createLoginAttemptStore(db: Db): LoginAttemptStore {
          )`,
       )
 
-      const keys = countersFor(email, clientIp)
+      const keys = countersFor(email, clientIp, purpose)
+      const taken: { name: keyof typeof keys; key: string; window: string }[] = []
       for (const name of ['address', 'accountAndAddress', 'account'] as const) {
         const key = keys[name]
         if (key === null) continue
-        const retryAfterSeconds = await take(key, LOGIN_LIMITS[name])
-        if (retryAfterSeconds !== null) return { allowed: false, retryAfterSeconds }
+        const row = await take(key)
+        if (row.attempts > LOGIN_LIMITS[name]) {
+          return { allowed: false, retryAfterSeconds: Math.max(1, row.retry_after) }
+        }
+        taken.push({ name, key, window: row.window })
       }
-      return { allowed: true }
-    },
 
-    async succeed(email, clientIp) {
-      const keys = countersFor(email, clientIp)
-      if (keys.accountAndAddress !== null) {
-        await db.query('DELETE FROM login_attempts WHERE key = $1', [keys.accountAndAddress])
-      }
-      for (const key of [keys.address, keys.account]) {
-        if (key === null) continue
-        await db.query(
-          'UPDATE login_attempts SET attempts = attempts - 1 WHERE key = $1 AND attempts > 0',
-          [key],
-        )
+      return {
+        allowed: true,
+        async succeed() {
+          for (const { name, key, window } of taken) {
+            const change =
+              name === 'accountAndAddress'
+                ? 'DELETE FROM login_attempts WHERE'
+                : 'UPDATE login_attempts SET attempts = attempts - 1 WHERE attempts > 0 AND'
+            await db.query(`${change} key = $1 AND window_ends_at = $2::timestamptz`, [key, window])
+          }
+        },
       }
     },
   }

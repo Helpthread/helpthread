@@ -374,10 +374,8 @@ export async function handleAuthVerify(
   const limited = provider.descriptor().kind === 'credentials' && typeof body.email === 'string'
   const email = limited ? (body.email as string) : ''
   const clientIp = request.headers.get(CLIENT_IP_HEADER)
-  if (limited && deps.loginAttempts !== undefined) {
-    const decision = await deps.loginAttempts.begin(email, clientIp)
-    if (!decision.allowed) return tooManyAttempts(decision.retryAfterSeconds)
-  }
+  const decision = limited ? await deps.loginAttempts?.begin(email, clientIp, 'sign-in') : undefined
+  if (decision?.allowed === false) return tooManyAttempts(decision.retryAfterSeconds)
 
   const attempt: AuthAttempt = { ...body, providerKey }
   let verified: Awaited<ReturnType<AuthProvider['authenticate']>>
@@ -390,7 +388,7 @@ export async function handleAuthVerify(
     throw err
   }
   if (verified === null) return INVALID_CREDENTIALS()
-  if (limited) await deps.loginAttempts?.succeed(email, clientIp)
+  await decision?.succeed()
 
   const agent = await deps.store.getAgent(verified.agentId)
   if (agent === null) return INVALID_CREDENTIALS()

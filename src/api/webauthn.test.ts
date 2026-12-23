@@ -260,7 +260,7 @@ describe('Passkey (WebAuthn) API', () => {
       expect(res.status).toBe(401)
     })
 
-    it('shares the login limit: 429 past it, even with the right password', async () => {
+    it('is limited: 429 past the limit, even with the right password', async () => {
       const { api, agentStore } = await freshApi()
       const agent = await createActiveAgent(agentStore)
       const attempt = (password: string) => {
@@ -275,6 +275,27 @@ describe('Passkey (WebAuthn) API', () => {
         expect((await attempt('wrong')).status).toBe(401)
       }
       expect((await attempt(PASSWORD)).status).toBe(429)
+    })
+
+    it('still works for a signed-in Agent whose account is blocked from signing in', async () => {
+      const { api, agentStore } = await freshApi()
+      const agent = await createActiveAgent(agentStore)
+      const signIn = () =>
+        api(
+          req('POST', '/api/v1/auth/verify', {
+            body: { providerKey: 'password', email: agent.email, password: 'wrong' },
+          }),
+        )
+      for (let i = 0; i < LOGIN_LIMITS.account; i++) await signIn()
+      expect((await signIn()).status).toBe(429)
+
+      const res = await api(
+        req('POST', '/api/v1/auth/step-up/password', {
+          agentId: agent.id,
+          body: { password: PASSWORD },
+        }),
+      )
+      expect(res.status).toBe(200)
     })
 
     it('401s with no acting-Agent header', async () => {

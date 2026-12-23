@@ -237,9 +237,9 @@ export async function handleStepUpPassword(
   const passwordProvider = deps.providers.find((candidate) => candidate.key === 'password')
   if (passwordProvider === undefined) return STEP_UP_REQUIRED()
 
-  // Shares login's limit, so a stolen session is no way around it.
+  // Limited like sign-in, so a stolen session can't be used to guess freely.
   const clientIp = request.headers.get(CLIENT_IP_HEADER)
-  const decision = await loginAttempts?.begin(actingAgent.email, clientIp)
+  const decision = await loginAttempts?.begin(actingAgent.email, clientIp, 'step-up')
   if (decision?.allowed === false) return tooManyAttempts(decision.retryAfterSeconds)
 
   const verified = await passwordProvider.authenticate({
@@ -248,7 +248,7 @@ export async function handleStepUpPassword(
     password,
   })
   if (verified === null || verified.agentId !== actingAgent.id) return STEP_UP_REQUIRED()
-  await loginAttempts?.succeed(actingAgent.email, clientIp)
+  await decision?.succeed()
 
   const stepUpToken = await mintAndStoreStepUpToken(deps, actingAgent.id)
   return json(200, { stepUpToken })
