@@ -54,6 +54,24 @@ describe('createGmailEmailSender', () => {
     await expect(sender.send(email)).rejects.toThrow(/timeout|timed out|aborted/i)
   })
 
+  it('counts the access token against the same deadline, and sends nothing once it has passed', async () => {
+    const { fetchImpl, calls } = fakeFetch(200, { id: 'gmail-123' })
+    let giveToken = (_token: string) => {}
+    const sender = createGmailEmailSender({
+      getAccessToken: () =>
+        new Promise<string>((resolve) => {
+          giveToken = resolve
+        }),
+      fetchImpl,
+      timeoutMs: 20,
+    })
+
+    await expect(sender.send(email)).rejects.toThrow(/timeout|timed out|aborted/i)
+    giveToken('late')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(calls).toHaveLength(0)
+  })
+
   it('declares maxSendMs equal to the timeout it actually enforces (default and custom)', () => {
     // `maxSendMs` is what the engine's retry paths assert against the
     // delivery lease (see EmailSender.maxSendMs's doc) — it must be the SAME

@@ -14,6 +14,8 @@
  *
  * ## What one sweep does
  *
+ * 0. `ConversationStore.failExhaustedDeliveries` marks `'failed'` any reply
+ *    whose last attempt never recorded an outcome.
  * 1. `ConversationStore.listDeliverableThreads` selects a batch of eligible
  *    outbound rows: `delivery_status = 'failed'`, OR `'pending'` older than
  *    `staleAfterMs`, since a young `'pending'` row may just be a normal send
@@ -23,7 +25,9 @@
  *    its delivery lease. A row can be eligible in the LISTING snapshot but
  *    already claimed by the time this worker reaches it — by a concurrent
  *    keyed `sendReply` retry, or another sweep — in which case the claim
- *    returns `null` and this sweep skips it. There is no retry-the-claim
+ *    returns `null` and this sweep skips it. The claim is `automatic`, so it
+ *    also refuses a row that is no longer due, or whose conversation was
+ *    deleted since the listing. There is no retry-the-claim
  *    loop; the next sweep sees it again if it is still eligible.
  * 3. A successful claim goes to `attemptDeliveryOfClaimedThread`
  *    (`./send.ts`) — the SAME helper `sendReply`'s keyed-retry path uses —
@@ -122,11 +126,11 @@ export interface DeliveryWorkerOptions {
 export interface DeliveryWorkerReport {
   /** Candidates for which a delivery was actually attempted (claimed successfully) — `sent + failed`. */
   attempted: number
-  /** Attempts that ended `delivery_status = 'sent'`. */
+  /** Attempts the provider accepted. The row is `'sent'` too, unless that write failed, which is logged on its own. */
   sent: number
   /** Attempts that ended `delivery_status = 'failed'` (or, rarely, left `'pending'` because even the mark-failed write failed). */
   failed: number
-  /** Eligible candidates whose lease could not be claimed (already held by a concurrent attempt) — left for a later sweep. */
+  /** Listed candidates the claim refused: held or already handled by a concurrent attempt, or in a conversation deleted since. */
   skipped: number
 }
 
@@ -153,6 +157,7 @@ export async function runDeliveryWorker(
   // claiming anything. It still runs before EACH row's delivery is attempted
   // (below), immediately after that row's own sender is resolved.
 
+  await deps.store.failExhaustedDeliveries()
   const candidates = await deps.store.listDeliverableThreads({ staleAfterMs, batchSize })
 
   let sent = 0
@@ -162,7 +167,9 @@ export async function runDeliveryWorker(
   for (const candidate of candidates) {
     if (Date.now() - startedAt >= startBudgetMs) break
 
-    const claimed = await deps.store.claimThreadForDelivery(candidate.id, leaseMs)
+    const claimed = await deps.store.claimThreadForDelivery(candidate.id, leaseMs, {
+      automatic: true,
+    })
     if (claimed === null) {
       skipped++
       continue

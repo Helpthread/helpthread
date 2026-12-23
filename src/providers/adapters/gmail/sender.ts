@@ -61,8 +61,9 @@ export interface GmailEmailSenderOptions {
   userId?: string
 
   /**
-   * Milliseconds before the Gmail HTTP call (request AND response-body read
-   * — the abort signal covers both) is abandoned. Defaults to 30 000. Without
+   * Milliseconds before a whole `send()` is abandoned: getting the access
+   * token, the Gmail request, AND reading its response share this one
+   * deadline. Defaults to 30 000. Without
    * a bound, a stalled Gmail API or intermediary would hang `send()` — and
    * whatever serverless invocation is paying for the wait — indefinitely.
    *
@@ -123,7 +124,7 @@ export function createGmailEmailSender(options: GmailEmailSenderOptions): EmailS
   const endpoint = `${GMAIL_API_BASE}/users/${encodeURIComponent(userId)}/messages/send`
 
   return {
-    // The same value that bounds the HTTP call below (`AbortSignal.timeout`)
+    // The same value that bounds the whole send below (`AbortSignal.timeout`)
     // — one variable, so the declared bound and the enforced one cannot
     // drift apart. See `EmailSender.maxSendMs`'s doc for what consumes this.
     maxSendMs: timeoutMs,
@@ -132,9 +133,17 @@ export function createGmailEmailSender(options: GmailEmailSenderOptions): EmailS
       const raw = buildRawMessage(email)
       const encoded = Buffer.from(raw, 'utf8').toString('base64url')
 
+      // One deadline for the token AND the request. A token refresh has its
+      // own 30s timeout, so timing only the request could take twice
+      // `maxSendMs`, long enough for the function to be killed mid-send.
+      const signal = AbortSignal.timeout(timeoutMs)
+      const timedOut = new Promise<never>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+
       // Fetched fresh on every send — see the module doc on why this is
       // never cached here.
-      const accessToken = await getAccessToken()
+      const accessToken = await Promise.race([getAccessToken(), timedOut])
 
       const response = await fetchImpl(endpoint, {
         method: 'POST',
@@ -143,10 +152,9 @@ export function createGmailEmailSender(options: GmailEmailSenderOptions): EmailS
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ raw: encoded }),
-        // Bounds the whole exchange — connection, response headers, AND the
-        // body reads below (an aborted signal cancels the response stream
+        // Covers the connection, response headers, AND the body reads below (an aborted signal cancels the response stream
         // too). See the `timeoutMs` option doc for the failure semantics.
-        signal: AbortSignal.timeout(timeoutMs),
+        signal,
       })
 
       if (!response.ok) {

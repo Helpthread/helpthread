@@ -671,11 +671,27 @@ export interface ConversationStore {
    * A successful claim also counts the attempt and schedules the next
    * automatic one ({@link DELIVERY_RETRY_BACKOFF_MINUTES}). Doing that at
    * CLAIM time rather than when the outcome is recorded means an attempt that
-   * crashes mid-send still counts, so no row can be retried without bound. The
-   * schedule never blocks a claim itself: an Agent's own retry always goes
-   * through.
+   * crashes mid-send still counts, so no row can be retried without bound.
+   *
+   * With `automatic`, the claim also re-checks what {@link
+   * listDeliverableThreads} saw: the row must still be due, and its
+   * conversation not deleted. Either can change between that listing and this
+   * claim. Without it the schedule never blocks a claim: an Agent's own retry
+   * always goes through.
    */
-  claimThreadForDelivery(threadId: string, leaseMs: number): Promise<StoredThread | null>
+  claimThreadForDelivery(
+    threadId: string,
+    leaseMs: number,
+    options?: { automatic?: boolean },
+  ): Promise<StoredThread | null>
+
+  /**
+   * Mark `'failed'` every reply whose last automatic attempt ended without
+   * recording an outcome (a crash, or a failed write), once its lease has
+   * expired. Nothing will pick such a row up again, so left `'pending'` it
+   * would show as still sending forever. Returns how many were marked.
+   */
+  failExhaustedDeliveries(): Promise<number>
 
   /**
    * Release `threadId`'s delivery lease and record the outcome in one
@@ -1724,7 +1740,7 @@ export function createConversationStore(db: Db): ConversationStore {
       }
     },
 
-    async claimThreadForDelivery(threadId, leaseMs) {
+    async claimThreadForDelivery(threadId, leaseMs, options) {
       // A single UPDATE is already atomic with respect to itself under
       // Postgres row-level locking: two overlapping calls for the same
       // threadId serialize on the row, and the second one's WHERE clause is
@@ -1744,8 +1760,9 @@ export function createConversationStore(db: Db): ConversationStore {
       // already makes an awaiting_review row with a non-null delivery_status
       // structurally unrepresentable — this guard is defense-in-depth, not
       // load-bearing on its own.
-      const rows = await db.query<ThreadRow>(
-        `UPDATE threads
+      const claim = (q: Queryable, onlyIfDue: boolean) =>
+        q.query<ThreadRow>(
+          `UPDATE threads
          SET claimed_until = now() + ($2::double precision * interval '1 millisecond'),
              delivery_attempts = delivery_attempts + 1,
              next_delivery_attempt_at = CASE
@@ -1757,10 +1774,43 @@ export function createConversationStore(db: Db): ConversationStore {
            AND (claimed_until IS NULL OR claimed_until < now())
            AND delivery_status IN ('pending', 'failed')
            AND draft_status IS DISTINCT FROM 'awaiting_review'
+           AND (NOT $4::boolean
+             OR next_delivery_attempt_at IS NULL OR next_delivery_attempt_at <= now())
          RETURNING ${THREAD_COLUMNS}`,
-        [threadId, leaseMs, `{${DELIVERY_RETRY_BACKOFF_MINUTES.join(',')}}`],
-      )
+          [threadId, leaseMs, `{${DELIVERY_RETRY_BACKOFF_MINUTES.join(',')}}`, onlyIfDue],
+        )
+
+      const rows =
+        options?.automatic === true
+          ? await db.transaction(async (tx) => {
+              // The share lock makes a concurrent delete either finish first,
+              // and be seen here, or wait until this claim is committed.
+              const live = await tx.query(
+                `SELECT 1 FROM conversations c
+                 WHERE c.id = (SELECT conversation_id FROM threads WHERE id = $1)
+                   AND c.status <> 'deleted'
+                 FOR SHARE OF c`,
+                [threadId],
+              )
+              return live.length === 0 ? [] : claim(tx, true)
+            })
+          : await claim(db, false)
       return rows.length === 0 ? null : toStoredThread(rows[0])
+    },
+
+    async failExhaustedDeliveries() {
+      // `delivery_attempts > 0` leaves out the rows migration 035 parked:
+      // those were never tried on this schedule.
+      const rows = await db.query<{ id: string }>(
+        `UPDATE threads SET delivery_status = 'failed', claimed_until = NULL
+         WHERE direction = 'outbound'
+           AND delivery_status = 'pending'
+           AND next_delivery_attempt_at = 'infinity'
+           AND delivery_attempts > 0
+           AND (claimed_until IS NULL OR claimed_until < now())
+         RETURNING id`,
+      )
+      return rows.length
     },
 
     async releaseThreadLease(threadId, status) {
