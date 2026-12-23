@@ -24,7 +24,7 @@
  * constant is kept in sync by hand, not by import.
  *
  * Per-endpoint rule (spec §8, pinned): attached on every `/agents/*` call,
- * `/auth/me`, and `putAssignee` — NOT attached on `/setup`, `/auth/verify`,
+ * `/auth/me`, `putAssignee`, and draft approve/discard — NOT attached on `/setup`, `/auth/verify`,
  * `/auth/invite/accept`, `/auth/providers` (all pre-session), nor the other
  * existing conversation calls (unchanged this increment, spec §8's own
  * scoping note). Also attached on the mailbox-access endpoints added for
@@ -45,6 +45,7 @@ import type {
   ConversationListResponse,
   ConversationStatus,
   ConversationSummary,
+  DraftEdit,
   GmailBeginConnectResult,
   ImapCheckResult,
   ImapConnectionInput,
@@ -316,6 +317,26 @@ export function setStatus(id: string, status: ConversationStatus): Promise<Conve
 
 export function postNote(id: string, text: string): Promise<ThreadView> {
   return request(`/api/v1/conversations/${segment(id)}/notes`, { method: 'POST', body: { text } })
+}
+
+/**
+ * Approve an Assistant's draft, which EMAILS THE CUSTOMER. Omit `edit` to send
+ * it as written. Header-required: the engine records which Agent approved it.
+ */
+export function approveDraft(threadId: string, edit?: DraftEdit): Promise<ThreadView> {
+  return request(`/api/v1/drafts/${segment(threadId)}/approve`, {
+    method: 'POST',
+    ...(edit !== undefined ? { body: edit } : {}),
+    actingAgent: true,
+  })
+}
+
+/** Discard an Assistant's draft: nothing is sent, and the row is kept for audit. */
+export function discardDraft(threadId: string): Promise<ThreadView> {
+  return request(`/api/v1/drafts/${segment(threadId)}/discard`, {
+    method: 'POST',
+    actingAgent: true,
+  })
 }
 
 export function putTags(id: string, tags: string[]): Promise<ConversationSummary> {

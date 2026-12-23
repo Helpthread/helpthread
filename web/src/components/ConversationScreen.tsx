@@ -36,9 +36,11 @@ import {
   setStatusAction,
 } from '../lib/actions'
 import type { Agent, ConversationDetail, ConversationStatus, ThreadView } from '../lib/api-types'
+import { hasRichFormatting, normalizedInnerText } from '../lib/contenteditable'
 import { clearDraft, getDraft, writeDraft } from '../lib/drafts'
 import { humanFileSize, messageTime, nameFromEmail, relativeTime, shortDate } from '../lib/format'
 import { useStarred } from '../lib/starred'
+import { DraftReview } from './DraftReview'
 import { Avatar } from './ds/core/Avatar'
 import { Button } from './ds/core/Button'
 import { DropdownMenu } from './ds/core/DropdownMenu'
@@ -57,18 +59,6 @@ const MAX_REPLY_LENGTH = 5000
 const MAX_TAG_LENGTH = 40
 const DELETE_DISARM_MS = 3500
 const DRAFT_SAVE_DEBOUNCE_MS = 300
-
-/** Reply-mode formatting is honestly reported only when the Agent actually
- *  used the toolbar — checked by tag presence, not by diffing markup. */
-function hasRichFormatting(el: HTMLElement): boolean {
-  return el.querySelector('b, i, ul, a') !== null
-}
-
-/** contenteditable's `innerText` reports a trailing newline for the last
- *  (empty) line — trim only trailing whitespace, keep interior formatting. */
-function normalizedInnerText(el: HTMLElement): string {
-  return el.innerText.replace(/\s+$/, '')
-}
 
 function pillTabStyle(active: boolean): CSSProperties {
   return {
@@ -620,6 +610,30 @@ function OriginalMessageModal({ thread, onClose }: { thread: ThreadView; onClose
   )
 }
 
+/** MessageBand's failed-delivery box without its "will keep retrying" line. */
+function DeliveryFailedNotice() {
+  return (
+    <div
+      style={{
+        marginTop: 10,
+        display: 'flex',
+        alignItems: 'baseline',
+        gap: 10,
+        flexWrap: 'wrap',
+        padding: '10px 14px',
+        borderRadius: 'var(--ht-radius-md)',
+        background: 'var(--ht-critical-soft)',
+        border: '1px solid color-mix(in oklab, var(--ht-critical) 28%, transparent)',
+      }}
+    >
+      <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--ht-critical)' }}>
+        This reply didn't reach the customer.
+      </span>
+      <span style={{ fontSize: 12.5, color: 'var(--ht-ink-muted)' }}>Delivery failed.</span>
+    </div>
+  )
+}
+
 export function ConversationScreen({
   conversation,
   position,
@@ -685,13 +699,37 @@ export function ConversationScreen({
   const [deleteArmed, setDeleteArmed] = useState(false)
   const deleteDisarmTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Guards changeStatus against concurrent status changes: while one request
-  // is in flight, a second click is a no-op rather than racing it — so
-  // `previous` (captured per-call for rollback) is always a value the server
-  // actually confirmed, never another in-flight call's unconfirmed optimism.
+  // is in flight, a second click is a no-op rather than racing it.
   const statusChangeInFlight = useRef(false)
+  // The server can change the status itself (approving a draft reopens a closed
+  // conversation), so follow what a refresh reports, unless a status the Agent
+  // just picked is still being saved. `confirmedStatus` is the last one the
+  // server reported either way: what a failed save falls back to.
+  const confirmedStatus = useRef(conversation.status)
+  useEffect(() => {
+    confirmedStatus.current = conversation.status
+    if (!statusChangeInFlight.current) setLocalStatus(conversation.status)
+  }, [conversation.status])
 
   const [openMessageMenuId, setOpenMessageMenuId] = useState<string | null>(null)
   const [originalMessage, setOriginalMessage] = useState<ThreadView | null>(null)
+  // The Assistant draft being edited in place, if any. A refresh can show that
+  // the draft was resolved elsewhere, so only one still in review counts.
+  const [requestedEditId, setEditingDraftId] = useState<string | null>(null)
+  const editingDraftId =
+    conversation.threads.find(
+      (thread) => thread.id === requestedEditId && thread.draftStatus === 'awaiting_review',
+    )?.id ?? null
+  const [shownDiscardedIds, setShownDiscardedIds] = useState<string[]>([])
+
+  /** Opens another conversation, unless that would lose edits to a draft here. */
+  function openConversation(id: string): void {
+    if (editingDraftId !== null) {
+      showToast({ title: 'Approve or cancel your draft edits first' })
+      return
+    }
+    router.push(`/conversations/${id}`)
+  }
 
   useEffect(() => {
     return () => {
@@ -713,6 +751,7 @@ export function ConversationScreen({
     setNoteDraft('')
     setComposerError(null)
     setSendFailed(false)
+    setEditingDraftId(null)
     setAssigneeAgentId(conversation.assigneeAgentId)
     idempotencyKey.current = crypto.randomUUID()
     setComposerGeneration((generation) => generation + 1)
@@ -828,7 +867,8 @@ export function ConversationScreen({
         idempotencyKey.current = crypto.randomUUID()
         setComposerOpen(false)
         if (wasClosedOrSpam) {
-          setLocalStatus('active')
+          confirmedStatus.current = 'active'
+          if (!statusChangeInFlight.current) setLocalStatus('active')
           showToast({
             title: 'Reply sent — conversation reopened',
             detail: 'Replying to a closed conversation reopens it.',
@@ -930,6 +970,8 @@ export function ConversationScreen({
         closeComposer()
         return
       }
+      // Leaving would silently drop the edits; "Cancel edits" is the way out.
+      if (editingDraftId !== null) return
       router.push('/inbox/open')
       return
     }
@@ -941,6 +983,7 @@ export function ConversationScreen({
     if (typing) return
 
     if (event.key === 'j' || event.key === 'k') {
+      if (editingDraftId !== null) return
       const targetId = event.key === 'j' ? position?.nextId : position?.prevId
       if (targetId != null) {
         event.preventDefault()
@@ -973,17 +1016,17 @@ export function ConversationScreen({
   // seconds later with no explanation.
   async function changeStatus(next: ConversationStatus): Promise<void> {
     if (statusChangeInFlight.current) return
-    const previous = status
     statusChangeInFlight.current = true
     setStatusMenuOpen(false)
     setLocalStatus(next)
     try {
       const result = await setStatusAction(conversation.id, next)
       if (!result.ok) {
-        setLocalStatus(previous)
+        setLocalStatus(confirmedStatus.current)
         showToast({ title: "Couldn't update the conversation", detail: 'Please try again.' })
         return
       }
+      confirmedStatus.current = next
       showToast({ title: `Marked ${next}` })
     } catch {
       // The server-action POST itself never completed (offline, unreachable,
@@ -991,7 +1034,7 @@ export function ConversationScreen({
       // resolving {ok:false}. Treat exactly like a rejected update: roll
       // back the optimistic pill and tell the Agent, instead of stranding
       // the UI in a status the server never applied.
-      setLocalStatus(previous)
+      setLocalStatus(confirmedStatus.current)
       showToast({ title: "Couldn't update the conversation", detail: 'Please try again.' })
     } finally {
       statusChangeInFlight.current = false
@@ -1347,7 +1390,7 @@ export function ConversationScreen({
               <IconButton
                 title="Previous conversation"
                 onClick={() => {
-                  if (position.prevId !== null) router.push(`/conversations/${position.prevId}`)
+                  if (position.prevId !== null) openConversation(position.prevId)
                 }}
                 style={{
                   opacity: position.prevId !== null ? 1 : 0.35,
@@ -1359,7 +1402,7 @@ export function ConversationScreen({
               <IconButton
                 title="Next conversation"
                 onClick={() => {
-                  if (position.nextId !== null) router.push(`/conversations/${position.nextId}`)
+                  if (position.nextId !== null) openConversation(position.nextId)
                 }}
                 style={{
                   opacity: position.nextId !== null ? 1 : 0.35,
@@ -1608,17 +1651,70 @@ export function ConversationScreen({
         <div style={{ flex: 1, overflowY: 'auto', minHeight: 0 }}>
           {threadsNewestFirst.map(({ thread, sameSpeakerAsPrev }) => {
             const kind = thread.direction
+            const isDraft = thread.draftStatus === 'awaiting_review'
+            if (thread.draftStatus === 'discarded' && !shownDiscardedIds.includes(thread.id)) {
+              return (
+                <div
+                  key={thread.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '8px 18px',
+                    borderTop: '1px solid var(--ht-divider)',
+                    borderBottom: '1px solid var(--ht-divider)',
+                    fontSize: 12.5,
+                    color: 'var(--ht-ink-muted)',
+                  }}
+                >
+                  Assistant draft discarded. It was never sent.
+                  <Button
+                    variant="ghost"
+                    onClick={() => setShownDiscardedIds((ids) => [...ids, thread.id])}
+                    style={{ padding: '2px 6px', fontSize: 12.5 }}
+                  >
+                    Show
+                  </Button>
+                  <span style={{ flex: 1 }} />
+                  <span style={{ fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>
+                    {messageTime(thread.createdAt)}
+                  </span>
+                </div>
+              )
+            }
             return (
-              <div key={thread.id} style={{ position: 'relative' }}>
+              <div
+                key={thread.id}
+                style={{
+                  position: 'relative',
+                  // Same edge-bar idea as an internal note: this band is not sent mail.
+                  borderLeft: isDraft ? '3px solid var(--ht-accent)' : undefined,
+                }}
+              >
                 <MessageBand
                   kind={kind}
                   fromLabel={
-                    kind === 'inbound' ? customerName : kind === 'note' ? 'Internal note' : 'You'
+                    kind === 'inbound'
+                      ? customerName
+                      : kind === 'note'
+                        ? 'Internal note'
+                        : thread.draftStatus === 'discarded'
+                          ? 'Discarded Assistant draft'
+                          : isDraft
+                            ? 'Assistant draft'
+                            : thread.authorKind === 'assistant'
+                              ? 'Assistant'
+                              : 'You'
                   }
                   fromAddr={thread.from}
                   time={messageTime(thread.createdAt)}
-                  delivery={thread.deliveryStatus ?? undefined}
-                  failed={thread.deliveryStatus === 'failed'}
+                  // MessageBand's own failed notice promises endless retries,
+                  // which isn't true, so this screen renders its own below.
+                  delivery={
+                    thread.deliveryStatus === 'failed'
+                      ? undefined
+                      : (thread.deliveryStatus ?? undefined)
+                  }
                   viewedAt={
                     thread.customerViewedAt !== null
                       ? relativeTime(thread.customerViewedAt)
@@ -1627,7 +1723,23 @@ export function ConversationScreen({
                   sameSpeakerAsPrev={sameSpeakerAsPrev}
                   email={kind === 'inbound' ? conversation.customerEmail : thread.from}
                 >
-                  {thread.bodyHtml !== null ? (
+                  {isDraft ? (
+                    <DraftReview
+                      conversationId={conversation.id}
+                      draft={thread}
+                      customerName={customerName}
+                      status={status}
+                      editing={editingDraftId === thread.id}
+                      editingAnother={editingDraftId !== null && editingDraftId !== thread.id}
+                      onEditingChange={(editing) =>
+                        // Approving this draft must not close another one's editor.
+                        setEditingDraftId((id) =>
+                          editing ? thread.id : id === thread.id ? null : id,
+                        )
+                      }
+                      onResolved={() => router.refresh()}
+                    />
+                  ) : thread.bodyHtml !== null ? (
                     <>
                       <SanitizedHtml html={thread.bodyHtml} />
                       <div style={{ marginTop: 6, fontSize: 11, color: 'var(--ht-ink-dim)' }}>
@@ -1637,6 +1749,7 @@ export function ConversationScreen({
                   ) : (
                     (thread.bodyText ?? '')
                   )}
+                  {thread.deliveryStatus === 'failed' && <DeliveryFailedNotice />}
                   {/* HT-46 read path, maintainer-approved addition beyond the design
                       prototype (flagged for maintainer sign-off). An empty list
                       renders nothing — zero layout shift either way. Signed
@@ -1799,7 +1912,7 @@ export function ConversationScreen({
                     <button
                       key={prior.id}
                       type="button"
-                      onClick={() => router.push(`/conversations/${prior.id}`)}
+                      onClick={() => openConversation(prior.id)}
                       style={{
                         display: 'block',
                         width: '100%',

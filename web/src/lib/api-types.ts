@@ -177,6 +177,16 @@ export interface ThreadView {
    *  boundary instead of silently rendering as "no attachments". */
   attachments: AttachmentView[]
   createdAt: string
+  /** Who authored this thread: `'assistant'` is an AI-authored draft or note. */
+  authorKind: 'customer' | 'agent' | 'assistant'
+  /** A draft's lifecycle state; `null` for every non-draft thread. */
+  draftStatus: 'awaiting_review' | 'approved' | 'discarded' | null
+}
+
+/** "Approve with edits" override. An absent field keeps the draft's stored value. */
+export interface DraftEdit {
+  bodyText: string
+  bodyHtml?: string
 }
 
 export interface ConversationDetail extends ConversationSummary {

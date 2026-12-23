@@ -95,6 +95,10 @@ after a validation failure; honest send-failure copy with retry) · keyboard
 shortcuts throughout (inbox j/k/Enter/x; conversation j/k/r/n/⌘+↵/cascading
 Escape; global `?` overlay).
 
+Assistant drafts: a draft waiting for review shows in its conversation with
+Approve and send, Edit, and Discard (`components/DraftReview.tsx`). There is no
+cross-conversation review queue yet.
+
 Agents & Authentication (`specs/auth/agents-and-auth.md`): real
 per-Agent accounts — `/setup` (first admin), `/login` (email+password),
 `/manage/agents` (roster, admin-only UI, reached via the top bar's `Manage ▾`

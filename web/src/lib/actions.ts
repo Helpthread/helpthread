@@ -25,10 +25,13 @@ import { revalidatePath } from 'next/cache'
 import { cookies } from 'next/headers'
 import {
   ApiError,
+  approveDraft,
   type ConversationFolder,
   type ConversationStatus,
   type ConversationSummary,
+  type DraftEdit,
   deleteConversation,
+  discardDraft,
   listConversations,
   postNote,
   postReply,
@@ -95,6 +98,45 @@ export async function postNoteAction(conversationId: string, text: string): Prom
   if (!(await hasValidSession())) return UNAUTHORIZED_RESULT
   try {
     await postNote(conversationId, text)
+    revalidatePath(`/conversations/${conversationId}`)
+    revalidatePath('/inbox/[folder]', 'page')
+    return { ok: true }
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { ok: false, code: error.code, message: error.message }
+    }
+    return { ok: false, code: 'network', message: 'Could not reach the server.' }
+  }
+}
+
+/** Approve an Assistant's draft (emails the customer), optionally with the Agent's edits. */
+export async function approveDraftAction(
+  conversationId: string,
+  threadId: string,
+  edit?: DraftEdit,
+): Promise<ActionResult> {
+  if (!(await hasValidSession())) return UNAUTHORIZED_RESULT
+  try {
+    await approveDraft(threadId, edit)
+    revalidatePath(`/conversations/${conversationId}`)
+    revalidatePath('/inbox/[folder]', 'page')
+    return { ok: true }
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { ok: false, code: error.code, message: error.message }
+    }
+    return { ok: false, code: 'network', message: 'Could not reach the server.' }
+  }
+}
+
+/** Discard an Assistant's draft — nothing is sent. */
+export async function discardDraftAction(
+  conversationId: string,
+  threadId: string,
+): Promise<ActionResult> {
+  if (!(await hasValidSession())) return UNAUTHORIZED_RESULT
+  try {
+    await discardDraft(threadId)
     revalidatePath(`/conversations/${conversationId}`)
     revalidatePath('/inbox/[folder]', 'page')
     return { ok: true }
