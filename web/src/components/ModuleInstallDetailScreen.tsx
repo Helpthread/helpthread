@@ -77,8 +77,8 @@ export function ModuleInstallDetailScreen({
       )}
       {install.projectLeftBehind && (
         <Text tone="critical">
-          Its Vercel team is no longer connected, so Helpthread could not delete the project. Look
-          for it in Vercel and delete it there.
+          Helpthread could not make sure its Vercel project is gone. Look in Vercel for one named
+          ht-module-{install.module}-{install.id.slice(0, 8)} and delete it there.
         </Text>
       )}
 
