@@ -66,9 +66,13 @@ const DELETE_DISARM_MS = 3500
 const DRAFT_SAVE_DEBOUNCE_MS = 300
 
 /** Reply-mode formatting is honestly reported only when the Agent actually
- *  used the toolbar — checked by tag presence, not by diffing markup. */
+ *  used the toolbar or a formatted saved reply — checked by tag presence, not by diffing markup. */
 function hasRichFormatting(el: HTMLElement): boolean {
-  return el.querySelector('b, strong, i, em, ul, ol, a') !== null
+  return (
+    el.querySelector(
+      'b, strong, i, em, ul, ol, a, h1, h2, h3, h4, h5, h6, blockquote, pre, code, table',
+    ) !== null
+  )
 }
 
 /** contenteditable's `innerText` reports a trailing newline for the last
@@ -712,6 +716,12 @@ export function ConversationScreen({
   const [savedRepliesOpen, setSavedRepliesOpen] = useState(false)
   // Where the caret was when the picker opened; its search box takes focus.
   const savedReplyRange = useRef<Range | null>(null)
+  // The caret belongs to the editor that was open when the picker opened.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: these are the triggers, not read in the body
+  useEffect(() => {
+    setSavedRepliesOpen(false)
+    savedReplyRange.current = null
+  }, [conversation.id, composerOpen, composerMode])
   const [following, setFollowing] = useState(false)
   const [previousConversationsOpen, setPreviousConversationsOpen] = useState(true)
 
@@ -828,8 +838,8 @@ export function ConversationScreen({
     setSavedRepliesOpen((open) => !open)
   }
 
-  function insertSavedReply(savedReply: SavedReply): void {
-    setSavedRepliesOpen(false)
+  /** Puts the caret back where it was when the saved-reply picker opened. */
+  function restoreReplySelection(): void {
     const el = replyBodyRef.current
     if (el === null) return
     el.focus()
@@ -842,15 +852,19 @@ export function ConversationScreen({
     const selection = window.getSelection()
     selection?.removeAllRanges()
     selection?.addRange(range)
+  }
+
+  function insertSavedReply(savedReply: SavedReply): void {
+    setSavedRepliesOpen(false)
+    if (replyBodyRef.current === null) return
+    restoreReplySelection()
     // Plain text also goes in as (escaped) HTML: `insertText` turns a blank line
     // into empty blocks, which read back, and send, as two blank lines.
     const escaped = document.createElement('div')
     escaped.textContent = savedReply.bodyText
-    document.execCommand(
-      'insertHTML',
-      false,
-      savedReply.bodyHtml !== null ? sanitizeHtml(savedReply.bodyHtml) : escaped.innerHTML,
-    )
+    // HTML with nothing left to show would insert nothing.
+    const html = sanitizeHtml(savedReply.bodyHtml ?? '')
+    document.execCommand('insertHTML', false, html.trim() !== '' ? html : escaped.innerHTML)
     onReplyBodyInput()
   }
 
@@ -995,6 +1009,7 @@ export function ConversationScreen({
         setMoreMenuOpen(false)
         setSavedRepliesOpen(false)
         setOpenMessageMenuId(null)
+        if (savedRepliesOpen) restoreReplySelection()
         return
       }
       if (composerOpen) {

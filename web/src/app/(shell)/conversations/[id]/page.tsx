@@ -33,15 +33,13 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
       listConversations({ folder: 'closed', limit: 50 }),
       getMe(),
       listAgents(),
-      // Optional to reading a conversation: an Agent without access to the
-      // list (or a mailbox since removed) just gets no picker.
+      // Optional to reading a conversation: whatever goes wrong here, except an
+      // ended session, just means no picker.
       conversation.mailboxId === null
         ? []
         : listSavedReplies(conversation.mailboxId).catch((error) => {
-            if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
-              return []
-            }
-            throw error
+            if (error instanceof ApiError && error.status === 401) throw error
+            return []
           }),
     ])
     const ids = openPage.conversations.map((c) => c.id)
