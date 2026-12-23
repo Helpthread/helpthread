@@ -470,8 +470,21 @@ Document the retirement in the runbook and README.
   per-identity token nonce/version). Called out so it is not assumed free.*
 - **Session crypto** remains HMAC using Web Crypto on Edge. Middleware only *verifies* the
   cookie — it never touches the Agent store, so the Edge/`node:crypto` constraint holds.
-- **Rate limiting** remains a per-instance gap — more pressing with multiple accounts and a
-  public login. Not solved here; called out.
+- **Password guessing is limited** (`src/store/login-attempts.ts`), across all instances, over
+  15-minute windows: 50 attempts per client address, 10 per account from one address, 100 per
+  account in total. The last is the loosest because it is the one a stranger could use to keep
+  an Agent out. Over the limit, `/auth/verify` and `/auth/step-up/password` answer
+  `429 too_many_attempts` with `Retry-After`, without checking the password and identically for
+  unknown emails. A correct password gives its attempt back. Step-up counts its per-account
+  tries apart from sign-in's, so blocking an account's sign-in does not stop an Agent who is
+  already signed in from adding a passkey. IPv6 addresses are counted per /64, so everyone in
+  one shares the address limits.
+  **The proxy matters.** The browser's address reaches the engine in `X-Helpthread-Client-IP`,
+  which the inbox server fills from `x-real-ip`, else the last `x-forwarded-for` entry. The
+  proxy in front of it must overwrite `x-real-ip` and append to `x-forwarded-for`, as Vercel
+  does. If it passes a browser's own `x-real-ip` through, or sends no address at all, one
+  machine can reach the per-account limit alone and block that account's password sign-in for
+  up to 15 minutes at a time. `/setup` and invite tokens are not limited: neither is guessable.
 - **Charter "own your data":** identity is entirely self-contained in the operator's own
   Postgres. No Helpthread-hosted identity service, ever. A premium Google-SSO module uses the
   *operator's own* Google Workspace (OIDC), not ours.

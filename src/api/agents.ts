@@ -62,8 +62,9 @@ import type { Keyring } from '../mail/reply-token.js'
 import type { OutboundEmail } from '../providers/email-sender.js'
 import type { EmailSender } from '../providers/index.js'
 import type { AgentRecord, AgentRole, AgentStore } from '../store/agents.js'
+import type { LoginAttemptStore } from '../store/login-attempts.js'
 import type { MailboxRecord, MailboxStore } from '../store/mailboxes.js'
-import { apiError, json, noContent } from './responses.js'
+import { apiError, json, noContent, tooManyAttempts } from './responses.js'
 import { isUuid } from './uuid.js'
 
 /**
@@ -95,7 +96,16 @@ export interface AgentsApiDeps {
    * (`body.setupSecret`) in addition to the existing zero-Agents guard.
    */
   setupSecret?: string
+  /** Limits password guessing on `/auth/verify` and `/auth/step-up/password`. The composition root always wires it; absent means unlimited (tests, embedding). */
+  loginAttempts?: LoginAttemptStore
 }
+
+/**
+ * The browser's address, as reported by the inbox server. The engine cannot
+ * see it itself: every request it gets comes from that server. Trusted only
+ * as far as the service Bearer token, which every caller here already holds.
+ */
+export const CLIENT_IP_HEADER = 'X-Helpthread-Client-IP'
 
 /** Dependencies every handler in this module may need. Built once per request by `src/api/index.ts`, merging `InboxApiDeps.agents` with the top-level `keyring`/`sender`/`mailDomain`/`supportAddress` fields every request already carries. */
 export interface AgentsHandlerDeps extends AgentsApiDeps {
@@ -340,10 +350,14 @@ export async function handleSetup(
  * distinguish per that section (it signals ceremony freshness, never
  * account existence). No other provider ever throws through this path. No
  * acting-Agent header (pre-session).
+ *
+ * A password attempt over the limit gets `429 too_many_attempts` instead,
+ * without the password being checked. That is no oracle either: the limit
+ * counts the email as submitted, whether or not an Agent has it.
  */
 export async function handleAuthVerify(
   request: Request,
-  deps: Pick<AgentsHandlerDeps, 'store' | 'providers'>,
+  deps: Pick<AgentsHandlerDeps, 'store' | 'providers' | 'loginAttempts'>,
 ): Promise<Response> {
   const parsed = await parseJsonBody(request)
   if (!parsed.ok) return INVALID_CREDENTIALS()
@@ -356,6 +370,13 @@ export async function handleAuthVerify(
   const provider = deps.providers.find((candidate) => candidate.key === providerKey)
   if (provider === undefined) return INVALID_CREDENTIALS()
 
+  // Only a typed password can be guessed; a passkey assertion cannot.
+  const limited = provider.descriptor().kind === 'credentials' && typeof body.email === 'string'
+  const email = limited ? (body.email as string) : ''
+  const clientIp = request.headers.get(CLIENT_IP_HEADER)
+  const decision = limited ? await deps.loginAttempts?.begin(email, clientIp, 'sign-in') : undefined
+  if (decision?.allowed === false) return tooManyAttempts(decision.retryAfterSeconds)
+
   const attempt: AuthAttempt = { ...body, providerKey }
   let verified: Awaited<ReturnType<AuthProvider['authenticate']>>
   try {
@@ -367,6 +388,7 @@ export async function handleAuthVerify(
     throw err
   }
   if (verified === null) return INVALID_CREDENTIALS()
+  await decision?.succeed()
 
   const agent = await deps.store.getAgent(verified.agentId)
   if (agent === null) return INVALID_CREDENTIALS()

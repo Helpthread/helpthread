@@ -19,6 +19,7 @@ import { createPgliteDb } from '../db/client.js'
 import { migrate } from '../db/migrate.js'
 import type { BlobStore } from '../providers/index.js'
 import { createAgentStore } from '../store/agents.js'
+import { LOGIN_LIMITS } from '../store/login-attempts.js'
 import type { AppConfig } from './config.js'
 import { buildApp } from './root.js'
 
@@ -265,6 +266,29 @@ describe('buildApp — end-to-end wiring over PGlite', () => {
   // presence, Bearer/cron-secret gating, and validation dispatching through
   // the real service — not connectivity behavior, which is already covered
   // against fakes in `src/mail/imap-connect.test.ts`/`imap-fetch.test.ts`.
+
+  it('wires the login limit: repeated wrong passwords from one address end in 429', async () => {
+    const attempt = () =>
+      handler(
+        new Request(`${ORIGIN}/api/v1/auth/verify`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${API_TOKEN}`,
+            'Content-Type': 'application/json',
+            'X-Helpthread-Client-IP': '203.0.113.7',
+          },
+          body: JSON.stringify({
+            providerKey: 'password',
+            email: 'nobody@example.test',
+            password: 'wrong',
+          }),
+        }),
+      )
+    for (let i = 0; i < LOGIN_LIMITS.accountAndAddress; i++) {
+      expect((await attempt()).status).toBe(401)
+    }
+    expect((await attempt()).status).toBe(429)
+  })
 
   it('drives the imap-fetch cron endpoint: authenticated GET → 200 report (0 active imap mailboxes, no network attempted)', async () => {
     const res = await handler(

@@ -21,6 +21,7 @@ import type { EmailSender, OutboundEmail } from '../providers/index.js'
 import { type AgentRecord, type AgentStore, createAgentStore } from '../store/agents.js'
 import { createAssistantStore } from '../store/assistants.js'
 import { createConversationStore } from '../store/conversations.js'
+import { createLoginAttemptStore, LOGIN_LIMITS } from '../store/login-attempts.js'
 import { createMailboxStore } from '../store/mailboxes.js'
 import { createSavedReplyStore } from '../store/saved-replies.js'
 import { ENCRYPTION_KEY_BYTES } from '../store/token-crypto.js'
@@ -124,7 +125,13 @@ describe('Passkey (WebAuthn) API', () => {
       keyring: KEYRING,
       mailDomain: MAIL_DOMAIN,
       supportAddress: SUPPORT_ADDRESS,
-      agents: { store: agentStore, providers, mailboxStore, uiBaseUrl: UI_BASE_URL },
+      agents: {
+        store: agentStore,
+        providers,
+        mailboxStore,
+        uiBaseUrl: UI_BASE_URL,
+        loginAttempts: createLoginAttemptStore(db),
+      },
       webhooks: {
         store: createWebhookEndpointStore(db, WEBHOOKS_ENC_KEY),
         queue: { async enqueue() {} },
@@ -251,6 +258,44 @@ describe('Passkey (WebAuthn) API', () => {
         }),
       )
       expect(res.status).toBe(401)
+    })
+
+    it('is limited: 429 past the limit, even with the right password', async () => {
+      const { api, agentStore } = await freshApi()
+      const agent = await createActiveAgent(agentStore)
+      const attempt = (password: string) => {
+        const request = req('POST', '/api/v1/auth/step-up/password', {
+          agentId: agent.id,
+          body: { password },
+        })
+        request.headers.set('X-Helpthread-Client-IP', '203.0.113.7')
+        return api(request)
+      }
+      for (let i = 0; i < LOGIN_LIMITS.accountAndAddress; i++) {
+        expect((await attempt('wrong')).status).toBe(401)
+      }
+      expect((await attempt(PASSWORD)).status).toBe(429)
+    })
+
+    it('still works for a signed-in Agent whose account is blocked from signing in', async () => {
+      const { api, agentStore } = await freshApi()
+      const agent = await createActiveAgent(agentStore)
+      const signIn = () =>
+        api(
+          req('POST', '/api/v1/auth/verify', {
+            body: { providerKey: 'password', email: agent.email, password: 'wrong' },
+          }),
+        )
+      for (let i = 0; i < LOGIN_LIMITS.account; i++) await signIn()
+      expect((await signIn()).status).toBe(429)
+
+      const res = await api(
+        req('POST', '/api/v1/auth/step-up/password', {
+          agentId: agent.id,
+          body: { password: PASSWORD },
+        }),
+      )
+      expect(res.status).toBe(200)
     })
 
     it('401s with no acting-Agent header', async () => {

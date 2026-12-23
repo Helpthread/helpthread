@@ -307,6 +307,7 @@ describe('createPostgresDb with a schema option', () => {
       'imap_mailbox_credentials',
       'imap_watch_state',
       'inbound_deliveries',
+      'login_attempts',
       'mailbox_oauth_tokens',
       'mailboxes',
       'module_install_credential_escrow',

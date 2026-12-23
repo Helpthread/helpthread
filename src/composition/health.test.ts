@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createPgliteDb, type Db } from '../db/client.js'
-import { LATEST_MIGRATION_ID, migrate } from '../db/migrate.js'
+import { LATEST_MIGRATION_ID, MIGRATION_IDS, migrate } from '../db/migrate.js'
 import { createPostgresQueue } from '../providers/adapters/postgres-queue/index.js'
 import { WEBHOOK_DELIVERY_TOPIC } from '../webhooks/delivery.js'
 import { FORGED_TOKEN_ALERT_THRESHOLD, type HealthReport, runHealthCheck } from './health.js'
@@ -460,7 +460,7 @@ describe('runHealthCheck', () => {
       const report = await check()
 
       expect(report.ok).toBe(false)
-      expect(report.schema.appliedMigrationId).toBe(LATEST_MIGRATION_ID - 1)
+      expect(report.schema.appliedMigrationId).toBe(MIGRATION_IDS.at(-2))
       const alert = report.alerts.find((a) => a.startsWith('schema-migration-pending: '))
       expect(alert).toBeDefined()
       // The message has to be actionable on its own — someone reading a 503
@@ -509,22 +509,18 @@ describe('runHealthCheck', () => {
 
     it('reports a GAP in the applied history — max(id) alone would call this healthy', async () => {
       const { database, check } = await fresh()
-      // 1..26 + 29 applied, 27 and 28 missing. `max(id)` equals the build's
+      // The two before the latest are missing. `max(id)` equals the build's
       // latest, so a highest-id-only check sees nothing wrong.
-      await database.query('DELETE FROM _migrations WHERE id IN ($1, $2)', [
-        LATEST_MIGRATION_ID - 2,
-        LATEST_MIGRATION_ID - 1,
-      ])
+      const [first, second] = MIGRATION_IDS.slice(-3, -1)
+      await database.query('DELETE FROM _migrations WHERE id IN ($1, $2)', [first, second])
 
       const report = await check()
 
       expect(report.ok).toBe(false)
       expect(report.schema.appliedMigrationId).toBe(LATEST_MIGRATION_ID)
-      expect(report.schema.missing).toEqual([LATEST_MIGRATION_ID - 2, LATEST_MIGRATION_ID - 1])
+      expect(report.schema.missing).toEqual([first, second])
       const alert = report.alerts.find((a) => a.startsWith('schema-migration-pending: '))
-      expect(alert).toContain(
-        `missing migration(s) ${LATEST_MIGRATION_ID - 2}, ${LATEST_MIGRATION_ID - 1}`,
-      )
+      expect(alert).toContain(`missing migration(s) ${first}, ${second}`)
     })
 
     it('reports an existing-but-empty _migrations table as missing everything', async () => {

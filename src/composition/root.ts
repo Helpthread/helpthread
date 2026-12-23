@@ -109,6 +109,7 @@ import {
   createThreadAttachmentStore,
   createWebhookEndpointStore,
 } from '../store/index.js'
+import { createLoginAttemptStore } from '../store/login-attempts.js'
 import { createWebAuthnStore } from '../store/webauthn.js'
 import {
   createWebhookDeliveryHandler,
@@ -506,6 +507,7 @@ export async function buildApp(
       store: agentStore,
       providers: authProviders,
       mailboxStore,
+      loginAttempts: createLoginAttemptStore(db),
       ...(config.uiBaseUrl !== undefined ? { uiBaseUrl: config.uiBaseUrl } : {}),
       // The `/setup` bootstrap secret (issue #227) — absent-by-default,
       // same spread convention as `uiBaseUrl` above: `handleSetup` treats a

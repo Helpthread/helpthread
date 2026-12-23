@@ -811,6 +811,7 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
                 await resolveActingAgent(request, deps.agents.store),
                 request,
                 deps.webauthn,
+                deps.agents.loginAttempts,
               )
             : apiError(404, 'not_found', 'No such route.')
 

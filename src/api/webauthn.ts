@@ -55,8 +55,10 @@ import type { Db } from '../db/client.js'
 import type { Keyring } from '../mail/reply-token.js'
 import type { EmailSender } from '../providers/index.js'
 import type { AgentRecord, AgentStore } from '../store/agents.js'
+import type { LoginAttemptStore } from '../store/login-attempts.js'
 import type { WebAuthnCredentialRecord, WebAuthnStore } from '../store/webauthn.js'
-import { apiError, json, noContent } from './responses.js'
+import { CLIENT_IP_HEADER } from './agents.js'
+import { apiError, json, noContent, tooManyAttempts } from './responses.js'
 import { isUuid } from './uuid.js'
 
 /** Dependencies every handler in this module needs. Built once per request by `src/api/index.ts`, from the `InboxApiDeps.webauthn` bag the composition root wires only when `config.uiBaseUrl` is set (spec §3 — "root.ts refuses to wire up WebAuthnAuthProvider when uiBaseUrl is unset", the identical rule for this whole feature). */
@@ -221,6 +223,7 @@ export async function handleStepUpPassword(
   actingAgent: AgentRecord | null,
   request: Request,
   deps: Pick<WebAuthnApiDeps, 'store' | 'keyring' | 'providers'>,
+  loginAttempts?: LoginAttemptStore,
 ): Promise<Response> {
   if (actingAgent === null) return UNAUTHORIZED()
 
@@ -234,12 +237,18 @@ export async function handleStepUpPassword(
   const passwordProvider = deps.providers.find((candidate) => candidate.key === 'password')
   if (passwordProvider === undefined) return STEP_UP_REQUIRED()
 
+  // Limited like sign-in, so a stolen session can't be used to guess freely.
+  const clientIp = request.headers.get(CLIENT_IP_HEADER)
+  const decision = await loginAttempts?.begin(actingAgent.email, clientIp, 'step-up')
+  if (decision?.allowed === false) return tooManyAttempts(decision.retryAfterSeconds)
+
   const verified = await passwordProvider.authenticate({
     providerKey: 'password',
     email: actingAgent.email,
     password,
   })
   if (verified === null || verified.agentId !== actingAgent.id) return STEP_UP_REQUIRED()
+  await decision?.succeed()
 
   const stepUpToken = await mintAndStoreStepUpToken(deps, actingAgent.id)
   return json(200, { stepUpToken })
