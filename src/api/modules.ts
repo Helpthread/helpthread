@@ -123,6 +123,15 @@ export async function isStillAdmin(tx: Queryable, agentId: string): Promise<bool
   return rows.length > 0
 }
 
+/**
+ * Changes of hosting and new installs take turns: whoever holds this until its
+ * `tx` ends sees everything the one before it did. Locking the connection's row
+ * wouldn't do, because replacing the connection makes a new row.
+ */
+export async function takeHostingTurn(tx: Queryable): Promise<void> {
+  await tx.query("SELECT pg_advisory_xact_lock(hashtext('helpthread:module-hosting'))")
+}
+
 // --- wire shape ----------------------------------------------------------
 
 function toHostingJson(connection: VercelConnectionRecord) {
@@ -191,15 +200,6 @@ async function refuseWhileInstalling(
         'install_in_progress',
         'A module is being installed. Wait for it to finish, or cancel it, first.',
       )
-}
-
-/**
- * Changes of hosting and new installs take turns: whoever holds this until its
- * `tx` ends sees everything the one before it did. Locking the connection's row
- * wouldn't do, because replacing the connection makes a new row.
- */
-export async function takeHostingTurn(tx: Queryable): Promise<void> {
-  await tx.query("SELECT pg_advisory_xact_lock(hashtext('helpthread:module-hosting'))")
 }
 
 /** The current connection, which no install can start on before `tx` ends, or the refusal if one already has. */
@@ -283,6 +283,7 @@ export async function handleDeleteModuleHosting(
   if (!(await auth.consumeStepUp())) return STEP_UP_REQUIRED()
 
   const refusal = await deps.db.transaction(async (tx) => {
+    if (!(await isStillAdmin(tx, auth.agent.id))) return ADMIN_REQUIRED()
     const current = await lockConnection(tx, deps)
     if (current instanceof Response) return current
     // `false`: another admin disconnected it first, and that is already recorded.
@@ -315,6 +316,7 @@ export async function handlePutModuleLicense(
 
   if (!(await auth.consumeStepUp())) return STEP_UP_REQUIRED()
   const license = await deps.db.transaction(async (tx) => {
+    if (!(await isStillAdmin(tx, auth.agent.id))) return null
     const stored = await deps.license.store(licenseKey, tx)
     await recordModuleAdminEvent(tx, {
       agentId: auth.agent.id,
@@ -323,6 +325,7 @@ export async function handlePutModuleLicense(
     })
     return stored
   })
+  if (license === null) return ADMIN_REQUIRED()
   return json(200, { license: toLicenseJson(license) })
 }
 
@@ -336,10 +339,12 @@ export async function handleDeleteModuleLicense(
   if (auth instanceof Response) return auth
   if (!(await auth.consumeStepUp())) return STEP_UP_REQUIRED()
 
-  await deps.db.transaction(async (tx) => {
+  const refusal = await deps.db.transaction(async (tx) => {
+    if (!(await isStillAdmin(tx, auth.agent.id))) return ADMIN_REQUIRED()
     const removed = await deps.license.delete(tx)
-    if (!removed) return
+    if (!removed) return null
     await recordModuleAdminEvent(tx, { agentId: auth.agent.id, action: 'license_removed' })
+    return null
   })
-  return noContent()
+  return refusal ?? noContent()
 }

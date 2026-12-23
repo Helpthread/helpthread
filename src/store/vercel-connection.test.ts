@@ -110,9 +110,17 @@ describe('VercelConnectionStore', () => {
     const active = await store.getActive()
     expect(active?.id).toBe(second.id)
 
-    // The revoked row is untouched history, not deleted.
+    // The revoked row stays as history, but its token is gone.
     const revoked = await store.get(first.id)
     expect(revoked?.revokedAt).not.toBeNull()
+    expect(revoked?.tokenFingerprint).toBe('fp_1')
+    await expect(store.getToken(first.id)).rejects.toThrow('no active connection')
+    const stored = await db?.query<{ bytes: number }>(
+      'SELECT length(token_ciphertext) AS bytes FROM vercel_connections WHERE id = $1',
+      [first.id],
+    )
+    expect(stored?.[0].bytes).toBe(0)
+    expect(await store.getToken(second.id)).toBe('secret-2')
   })
 
   it('team_id is immutable once set — a raw UPDATE attempting to change it is rejected', async () => {
