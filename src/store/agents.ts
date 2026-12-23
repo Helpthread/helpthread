@@ -59,6 +59,7 @@
  */
 
 import type { Db, Queryable, SqlValue } from '../db/client.js'
+import { lockAutoGrants } from './mailboxes.js'
 
 /** An Agent's role (spec §5): `admin` manages Agents/settings and can do everything an `agent` can; `agent` works the inbox and their own profile. */
 export type AgentRole = 'admin' | 'agent'
@@ -376,6 +377,7 @@ export function createAgentStore(db: Db): AgentStore {
         await tx.query('SELECT pg_advisory_xact_lock($1::bigint)', [AGENTS_ADMIN_ADVISORY_LOCK_KEY])
         const existing = await tx.query('SELECT 1 FROM agents LIMIT 1')
         if (existing.length > 0) return null
+        await lockAutoGrants(tx)
 
         const [agentRow] = await tx.query<AgentRow>(
           `INSERT INTO agents (email, name, role, status)
@@ -396,6 +398,7 @@ export function createAgentStore(db: Db): AgentStore {
     async createAgent(input) {
       const email = input.email.trim().toLowerCase()
       return db.transaction(async (tx) => {
+        await lockAutoGrants(tx)
         const rows = await tx.query<AgentRow>(
           `INSERT INTO agents (email, name, role, status)
            VALUES ($1, $2, $3, $4)
@@ -636,9 +639,12 @@ export function createAgentStore(db: Db): AgentStore {
 
     async replaceAgentMailboxAccess(agentId, mailboxIds) {
       return db.transaction(async (tx) => {
-        const agentRows = await tx.query<{ id: string }>('SELECT id FROM agents WHERE id = $1', [
-          agentId,
-        ])
+        // The row lock makes overlapping saves for one Agent run in turn, so
+        // the result is one submitted set and never the union of two.
+        const agentRows = await tx.query<{ id: string }>(
+          'SELECT id FROM agents WHERE id = $1 FOR NO KEY UPDATE',
+          [agentId],
+        )
         if (agentRows.length === 0) return 'not_found'
 
         await tx.query('DELETE FROM agent_mailbox_access WHERE agent_id = $1', [agentId])

@@ -847,13 +847,11 @@ ALTER TABLE mailboxes ADD CONSTRAINT mailboxes_status_check CHECK (status IN ('a
  * rationale that belongs beside the DDL it explains, matching how migration
  * 002's NULL-semantics comment lives next to its CHECK).
  *
- * ## `agent_mailbox_access` — schema now, behavior deferred (spec §3.4)
+ * ## `agent_mailbox_access` (spec §3.4)
  *
- * Modeled so a future per-Agent mailbox-scoping increment is a store/API
- * change, not a migration against live rows (maintainer, 2026-07-18, spec §12.4).
- * Nothing in this build reads or writes this table — an EMPTY table means
- * "every Agent may access every mailbox" by definition, not by a runtime
- * check anywhere. `PRIMARY KEY (agent_id, mailbox_id)` needs no separate
+ * One row = one non-admin Agent may work one mailbox. An admin's access is
+ * implicit and never read from here.
+ * `PRIMARY KEY (agent_id, mailbox_id)` needs no separate
  * surrogate `id`: this is a pure many-to-many join with no attributes of
  * its own beyond `created_at`.
  *

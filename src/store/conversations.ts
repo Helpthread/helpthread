@@ -893,7 +893,23 @@ export interface ConversationStore {
   listAwaitingDrafts(options: {
     limit: number
     cursor?: ListAwaitingDraftsCursor
+    /** Same restriction as {@link ListConversationsOptions.visibleToAgentId}. */
+    visibleToAgentId?: string
   }): Promise<StoredThread[]>
+
+  /**
+   * Whether `agentId`'s mailbox grants (`agent_mailbox_access`) cover one
+   * conversation, named by its own id or by the id of a thread in it
+   * (specs/auth/agents-and-auth.md §3.4). A conversation with no mailbox on
+   * record is covered for every Agent. `false` when the id names nothing.
+   *
+   * Reads grants only. An admin's implicit access to every mailbox is the
+   * caller's rule: it does not call this for an admin.
+   */
+  agentCanAccess(
+    agentId: string,
+    target: { conversationId: string } | { threadId: string },
+  ): Promise<boolean>
 
   /**
    * Resolve an awaiting-review draft — approve or discard (HT-68; spec §6).
@@ -964,6 +980,18 @@ export interface ConversationStore {
 // guard this file's other draft-aware queries already use (e.g.
 // `claimThreadForDelivery`), rather than a `NOT IN` that would silently
 // exclude every non-draft row too (`NULL NOT IN (...)` is NULL, not TRUE).
+/**
+ * SQL condition: conversation `c` is in a mailbox the Agent bound at `param`
+ * holds a grant for. `mailbox_id IS NULL` (mail from before migration 029, or
+ * a conversation started with no mailbox on record) passes for everyone:
+ * there is no grant that could name it, so the alternative is hiding it from
+ * every non-admin with no way for an admin to give it back.
+ */
+const mailboxGrantedTo = (param: string) => `(c.mailbox_id IS NULL OR EXISTS (
+  SELECT 1 FROM agent_mailbox_access g
+  WHERE g.agent_id = ${param} AND g.mailbox_id = c.mailbox_id
+))`
+
 /**
  * The normalized form specs/api/customer-conversations-v1.md §3b compares
  * on: trim → NFC → lowercase. Applied to the STORED column, because rows
@@ -1165,6 +1193,8 @@ export interface ListConversationsOptions {
   limit: number
   /** Keyset cursor: return rows ordered strictly after this position. Omit for the first page. */
   cursor?: ConversationListCursor
+  /** Return only conversations this Agent's mailbox grants cover (see {@link ConversationStore.agentCanAccess}). Omit for no restriction. */
+  visibleToAgentId?: string
 }
 
 /** Raw `conversations` row shape, before mapping to {@link StoredConversation}. */
@@ -1852,6 +1882,11 @@ export function createConversationStore(db: Db): ConversationStore {
         conditions.push(`(c.updated_at, c.id) < ($${params.length - 1}, $${params.length})`)
       }
 
+      if (options.visibleToAgentId !== undefined) {
+        params.push(options.visibleToAgentId)
+        conditions.push(mailboxGrantedTo(`$${params.length}`))
+      }
+
       params.push(options.limit)
       const limitParam = params.length
 
@@ -2038,6 +2073,10 @@ export function createConversationStore(db: Db): ConversationStore {
         params.push(options.cursor.createdAt, options.cursor.id)
         conditions.push(`(t.created_at, t.id) < ($${params.length - 1}, $${params.length})`)
       }
+      if (options.visibleToAgentId !== undefined) {
+        params.push(options.visibleToAgentId)
+        conditions.push(mailboxGrantedTo(`$${params.length}`))
+      }
       params.push(options.limit)
 
       const rows = await db.query<ThreadRow>(
@@ -2049,6 +2088,18 @@ export function createConversationStore(db: Db): ConversationStore {
         params,
       )
       return rows.map(toStoredThread)
+    },
+
+    async agentCanAccess(agentId, target) {
+      const [match, id] =
+        'conversationId' in target
+          ? ['c.id = $2', target.conversationId]
+          : ['c.id = (SELECT conversation_id FROM threads WHERE id = $2)', target.threadId]
+      const rows = await db.query(
+        `SELECT 1 FROM conversations c WHERE ${match} AND ${mailboxGrantedTo('$1')}`,
+        [agentId, id],
+      )
+      return rows.length > 0
     },
 
     async resolveDraft(input) {

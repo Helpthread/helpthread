@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { createPgliteDb, type Db } from '../db/client.js'
+import { createPgliteDb, type Db, type Queryable } from '../db/client.js'
 import { migrate } from '../db/migrate.js'
+import { createAgentStore } from './agents.js'
 import { createMailboxStore, MailboxProviderConflictError } from './mailboxes.js'
 
 const RANDOM_UUID = '00000000-0000-4000-8000-000000000000'
@@ -309,6 +310,65 @@ describe('createMailboxStore', () => {
   // --- upsertConnectedMailbox (HT-40, gmail-connect.md §4-§5) -----------------
 
   describe('upsertConnectedMailbox', () => {
+    it('grants the first mailbox to Agents who were added before it, and later ones to nobody', async () => {
+      const { db, store } = await freshStore()
+      const [agent] = await db.query<{ id: string }>(
+        `INSERT INTO agents (email, name, role, status)
+         VALUES ('early@example.test', 'Early', 'agent', 'active') RETURNING id`,
+      )
+
+      const first = await store.upsertConnectedMailbox({ address: 'a@x.test', provider: 'gmail' })
+      await store.upsertConnectedMailbox({ address: 'b@x.test', provider: 'gmail' })
+      const grants = () => db.query('SELECT agent_id, mailbox_id FROM agent_mailbox_access')
+      expect(await grants()).toEqual([{ agent_id: agent.id, mailbox_id: first.id }])
+
+      // Reconnecting must not hand back a grant an admin took away.
+      await db.query('DELETE FROM agent_mailbox_access')
+      await store.upsertConnectedMailbox({ address: 'a@x.test', provider: 'gmail' })
+      expect(await grants()).toEqual([])
+    })
+
+    // PGlite has one connection, so the overlap itself can't be run here. What
+    // makes the lock work is its order, and that is checked instead.
+    it.each(['connect', 'createAgent', 'createFirstAdmin'] as const)(
+      'takes the shared grant lock before its first insert (%s)',
+      async (action) => {
+        const { db } = await freshStore()
+        const statements: string[] = []
+        const recording = (q: Queryable): Queryable => ({
+          query: (sql, params) => {
+            statements.push(`${sql} ${JSON.stringify(params)}`)
+            return q.query(sql, params)
+          },
+        })
+        const recorded: Db = {
+          ...recording(db),
+          transaction: (fn) => db.transaction((tx) => fn(recording(tx))),
+          close: () => db.close(),
+        }
+        const person = { email: 'new@example.test', name: 'New' }
+        if (action === 'connect') {
+          await createMailboxStore(recorded).upsertConnectedMailbox({
+            address: 'a@x.test',
+            provider: 'gmail',
+          })
+        } else if (action === 'createAgent') {
+          await createAgentStore(recorded).createAgent({
+            ...person,
+            role: 'agent',
+            status: 'active',
+          })
+        } else {
+          await createAgentStore(recorded).createFirstAdmin({ ...person, passwordHash: 'hash' })
+        }
+
+        const lock = statements.findIndex((s) => s.includes('[5902118447]'))
+        const insert = statements.findIndex((s) => s.includes('INSERT INTO'))
+        expect(lock).toBeGreaterThanOrEqual(0)
+        expect(lock).toBeLessThan(insert)
+      },
+    )
+
     it('inserts a brand-new mailbox as active and returns the row', async () => {
       const { db, store } = await freshStore()
 

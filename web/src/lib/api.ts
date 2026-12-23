@@ -24,10 +24,11 @@
  * constant is kept in sync by hand, not by import.
  *
  * Per-endpoint rule (spec §8, pinned): attached on every `/agents/*` call,
- * `/auth/me`, and `putAssignee` — NOT attached on `/setup`, `/auth/verify`,
- * `/auth/invite/accept`, `/auth/providers` (all pre-session), nor the other
- * existing conversation calls (unchanged this increment, spec §8's own
- * scoping note). Also attached on the mailbox-access endpoints added for
+ * `/auth/me`, and every conversation call — NOT attached on `/setup`,
+ * `/auth/verify`, `/auth/invite/accept`, `/auth/providers` (all pre-session).
+ * On conversation calls it is what limits an Agent to their own mailboxes
+ * (spec §3.4): a call without it runs with the service token's full access,
+ * so a new conversation or draft call must set it. Also attached on the mailbox-access endpoints added for
  * the Permissions screen (`/mailboxes`, `/agents/{id}/mailboxes`) — spec §6
  * pins these admin-only with the acting-Agent header required, same as the
  * rest of `/agents/*`.
@@ -286,11 +287,11 @@ export function listConversations(options: {
   const params = new URLSearchParams({ status: options.folder })
   if (options.cursor !== undefined) params.set('cursor', options.cursor)
   if (options.limit !== undefined) params.set('limit', String(options.limit))
-  return request(`/api/v1/conversations?${params}`)
+  return request(`/api/v1/conversations?${params}`, { actingAgent: true })
 }
 
 export function getConversation(id: string): Promise<ConversationDetail> {
-  return request(`/api/v1/conversations/${segment(id)}`)
+  return request(`/api/v1/conversations/${segment(id)}`, { actingAgent: true })
 }
 
 /**
@@ -307,22 +308,35 @@ export function postReply(
     method: 'POST',
     body: input,
     headers: { 'Idempotency-Key': idempotencyKey },
+    actingAgent: true,
   })
 }
 
 export function setStatus(id: string, status: ConversationStatus): Promise<ConversationSummary> {
-  return request(`/api/v1/conversations/${segment(id)}`, { method: 'PATCH', body: { status } })
+  return request(`/api/v1/conversations/${segment(id)}`, {
+    method: 'PATCH',
+    body: { status },
+    actingAgent: true,
+  })
 }
 
 export function postNote(id: string, text: string): Promise<ThreadView> {
-  return request(`/api/v1/conversations/${segment(id)}/notes`, { method: 'POST', body: { text } })
+  return request(`/api/v1/conversations/${segment(id)}/notes`, {
+    method: 'POST',
+    body: { text },
+    actingAgent: true,
+  })
 }
 
 export function putTags(id: string, tags: string[]): Promise<ConversationSummary> {
-  return request(`/api/v1/conversations/${segment(id)}/tags`, { method: 'PUT', body: { tags } })
+  return request(`/api/v1/conversations/${segment(id)}/tags`, {
+    method: 'PUT',
+    body: { tags },
+    actingAgent: true,
+  })
 }
 
-/** HT-54 breaking change (spec §3.3, §10): body is `{ assigneeAgentId }` (was `{ assignee: 'me' | null }`). Header-required (spec §8) — this is the one existing inbox op that now records an Agent. */
+/** HT-54 breaking change (spec §3.3, §10): body is `{ assigneeAgentId }` (was `{ assignee: 'me' | null }`). Header-required (spec §8). */
 export function putAssignee(
   id: string,
   assigneeAgentId: string | null,
@@ -335,7 +349,7 @@ export function putAssignee(
 }
 
 export function deleteConversation(id: string): Promise<void> {
-  return request(`/api/v1/conversations/${segment(id)}`, { method: 'DELETE' })
+  return request(`/api/v1/conversations/${segment(id)}`, { method: 'DELETE', actingAgent: true })
 }
 
 // --- Agents & Authentication (HT-54; specs/auth/agents-and-auth.md §6) -----
