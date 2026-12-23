@@ -859,7 +859,7 @@ export function ConversationScreen({
         setComposerOpen(false)
         if (wasClosedOrSpam) {
           confirmedStatus.current = 'active'
-          setLocalStatus('active')
+          if (!statusChangeInFlight.current) setLocalStatus('active')
           showToast({
             title: 'Reply sent — conversation reopened',
             detail: 'Replying to a closed conversation reopens it.',
@@ -1722,7 +1722,12 @@ export function ConversationScreen({
                       status={status}
                       editing={editingDraftId === thread.id}
                       editingAnother={editingDraftId !== null && editingDraftId !== thread.id}
-                      onEditingChange={(editing) => setEditingDraftId(editing ? thread.id : null)}
+                      onEditingChange={(editing) =>
+                        // Approving this draft must not close another one's editor.
+                        setEditingDraftId((id) =>
+                          editing ? thread.id : id === thread.id ? null : id,
+                        )
+                      }
                       onResolved={() => router.refresh()}
                     />
                   ) : thread.bodyHtml !== null ? (

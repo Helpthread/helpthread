@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildDraftEdit } from '../../web/src/lib/draft-edit.js'
+import { buildDraftEdit, plainTextDiffers } from '../../web/src/lib/draft-edit.js'
 
 describe('buildDraftEdit', () => {
   it('sends no edit when nothing changed', () => {
@@ -49,5 +49,23 @@ describe('buildDraftEdit', () => {
         { text: 'Hello', html: '<p>Hello</p>', hasFormatting: false },
       ),
     ).toEqual({ bodyText: 'Hello', bodyHtml: '<p>Hello</p>' })
+  })
+})
+
+describe('plainTextDiffers', () => {
+  it('ignores spacing and list markers', () => {
+    expect(plainTextDiffers('Hi Sam,Do this:OneTwo', 'Hi Sam,\n\nDo this:\n\n- One\n- Two\n')).toBe(
+      false,
+    )
+    expect(plainTextDiffers('OneTwo', '1. One\n2. Two')).toBe(false)
+  })
+
+  it('notices different wording, amounts and extra lines', () => {
+    expect(plainTextDiffers('Your refund is $5.00', 'Your refund is $500')).toBe(true)
+    expect(plainTextDiffers('Hello', 'Hello\nAlso, your account is closed.')).toBe(true)
+  })
+
+  it('has nothing to compare when there is no plain-text copy', () => {
+    expect(plainTextDiffers('Hello', null)).toBe(false)
   })
 })

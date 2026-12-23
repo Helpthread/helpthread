@@ -14,10 +14,10 @@ import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import { approveDraftAction, discardDraftAction } from '../lib/actions'
 import type { ConversationStatus, ThreadView } from '../lib/api-types'
 import { hasRichFormatting, normalizedInnerText } from '../lib/contenteditable'
-import { buildDraftEdit } from '../lib/draft-edit'
+import { buildDraftEdit, plainTextDiffers } from '../lib/draft-edit'
 import { Button } from './ds/core/Button'
 import { StatusPill } from './ds/core/StatusPill'
-import { hidesContent, SanitizedHtml, sanitizeHtml } from './SanitizedHtml'
+import { hidesContent, SanitizedHtml, sanitizeHtml, visibleText } from './SanitizedHtml'
 import { useToast } from './Toaster'
 
 const MAX_BODY_LENGTH = 5000
@@ -70,7 +70,10 @@ export function DraftReview({
     original.current = {
       text: normalizedInnerText(el),
       html: el.innerHTML,
-      incomplete: draft.bodyHtml !== null && hidesContent(draft.bodyHtml),
+      incomplete:
+        draft.bodyHtml !== null &&
+        (hidesContent(draft.bodyHtml) ||
+          plainTextDiffers(visibleText(draft.bodyHtml), draft.bodyText)),
     }
     setLength(original.current.text.length)
     el.focus()
@@ -216,6 +219,19 @@ export function DraftReview({
               Some images or styling in this draft aren't shown here. The customer will receive
               them. To send only what you see, choose Edit and approve from there.
             </div>
+          )}
+          {plainTextDiffers(visibleText(draft.bodyHtml), draft.bodyText) && (
+            <details style={{ marginTop: 6, fontSize: 12.5, color: 'var(--ht-ink-muted)' }}>
+              <summary style={{ cursor: 'pointer' }}>
+                This draft's plain-text copy reads differently. Some mail apps show it instead.
+              </summary>
+              <div style={{ marginTop: 6, whiteSpace: 'pre-wrap', color: 'var(--ht-ink)' }}>
+                {draft.bodyText}
+              </div>
+              <div style={{ marginTop: 6 }}>
+                To replace it with what you see above, choose Edit and approve from there.
+              </div>
+            </details>
           )}
         </>
       ) : (

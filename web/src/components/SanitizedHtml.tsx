@@ -41,7 +41,19 @@ export function sanitizeHtml(html: string): string {
 /** Whether {@link sanitizeHtml} drops anything from `html`, so what is shown is less than what is stored. */
 export function hidesContent(html: string): boolean {
   sanitizeHtml(html)
-  return DOMPurify.removed.length > 0
+  if (DOMPurify.removed.length > 0) return true
+  // DOMPurify only walks the body, so a stylesheet in <head> isn't in `removed`.
+  return parseInert(html).head.querySelector('style, link') !== null
+}
+
+/** The words {@link SanitizedHtml} shows for `html`. */
+export function visibleText(html: string): string {
+  return parseInert(sanitizeHtml(html)).body.textContent ?? ''
+}
+
+/** Parses without running scripts or fetching anything. */
+function parseInert(html: string): Document {
+  return new DOMParser().parseFromString(html, 'text/html')
 }
 
 export function SanitizedHtml({ html }: { html: string }) {
