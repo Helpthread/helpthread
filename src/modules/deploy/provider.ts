@@ -142,6 +142,7 @@ export interface GetProjectUrlInput {
 
 export interface DeleteProjectInput {
   teamId: string
+  /** The project's id, or the unique name it was created with. */
   projectId: string
 }
 

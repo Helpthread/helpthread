@@ -58,7 +58,7 @@ the module's Vercel project. Helpthread can't show them to you again.
 | Answer | Meaning |
 |---|---|
 | `409 hosting_required`, `409 license_required` | Connect that first |
-| `409 already_installed` | The module is active or being installed. Remove it first |
+| `409 already_installed` | The module is active, being installed, or not yet switched off after a removal or failure. Remove it first |
 | `409 release_refused` | The marketplace wouldn't provide it. Usually the license key doesn't cover it |
 | `409 release_unusable` | The release failed a signature or packaging check |
 | `400 triage_consent_required` | Set `allowTriage` to `true` to go ahead |
@@ -74,7 +74,7 @@ through, with the time and, where an admin caused it, their Agent id.
 |---|---|
 | `installing` | In progress. `step` says how far along |
 | `active` | Running and receiving events |
-| `failed` | Stopped. `failureReason` says why. It receives nothing and its credentials no longer work |
+| `failed` | Stopped. `failureReason` says why. Once `step` is no longer `cleanup_pending`, it receives nothing and its credentials don't work |
 | `removing`, `removed` | An admin asked to remove it |
 
 To try again after a failure, start a new install. Remove the failed one too, or
@@ -90,7 +90,7 @@ That can't be undone, though you can install the module again. Conversations,
 and drafts already written, stay.
 
 `projectLeftBehind: true` on a removed install means its Vercel team is no longer
-connected, so delete the project in Vercel yourself. If a removal seems stuck,
+connected, so look for its project in Vercel and delete it yourself. If a removal seems stuck,
 connect the same Vercel team with a new token if the old one stopped working,
 then send the removal again.
 

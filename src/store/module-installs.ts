@@ -103,7 +103,7 @@
  * claim already lost a race must never clear a newer claim's lease.
  */
 
-import type { Db, SqlValue } from '../db/client.js'
+import type { Db, Queryable, SqlValue } from '../db/client.js'
 
 /**
  * The install lifecycle (migration 030's CHECK constraint, extended by
@@ -277,6 +277,12 @@ export interface TransitionOptions {
    * any terminal failure state (migration 032's doc comment).
    */
   deleteCredentialEscrow?: boolean
+  /**
+   * Turn this webhook endpoint on in the SAME transaction as the state write.
+   * A worker that has lost the fence must not be able to: an admin may have
+   * removed the install meanwhile, and nothing would turn the endpoint off again.
+   */
+  activateWebhookEndpointId?: string
 }
 
 /** Why a {@link ModuleInstallStore.claim} call was refused — see the module doc's "claim" section. */
@@ -287,19 +293,7 @@ export type ClaimResult =
   | { ok: true; install: ModuleInstallRecord }
   | { ok: false; reason: ModuleInstallClaimRefusalReason }
 
-/**
- * States in which an install doesn't occupy its module's one slot (migration
- * 052). An install being cleaned up is on its way out, so it counts as gone.
- */
-export const VACANT_INSTALL_STATES: readonly ModuleInstallState[] = [
-  'build_failed',
-  'verification_failed',
-  'cleanup_required',
-  'cleanup_pending',
-  'abandoned',
-]
-
-/** Thrown by {@link ModuleInstallStore.create} when the module is already installed or being installed (migration 052's partial unique index). */
+/** Thrown by {@link ModuleInstallStore.create} when another install of the module still has access to Helpthread (migration 052's partial unique index). */
 export class ModuleAlreadyInstalledError extends Error {
   constructor(moduleSlug: string) {
     super(`module-installs: '${moduleSlug}' already has a live install`)
@@ -320,15 +314,19 @@ export interface ModuleInstallStore {
    * (`fromState: null`) event.
    *
    * Throws {@link ModuleAlreadyInstalledError} if a different live install
-   * of the same module exists.
+   * of the same module exists. That aborts `tx`, when given.
    */
-  create(input: NewModuleInstall, actorAgentId?: string | null): Promise<ModuleInstallRecord>
+  create(
+    input: NewModuleInstall,
+    actorAgentId?: string | null,
+    tx?: Queryable,
+  ): Promise<ModuleInstallRecord>
 
   /** Look up an install by id. `null` if no row has that id. */
   get(id: string): Promise<ModuleInstallRecord | null>
 
   /** Every install, newest first, including failed and removed ones. */
-  list(): Promise<ModuleInstallRecord[]>
+  list(tx?: Queryable): Promise<ModuleInstallRecord[]>
 
   /**
    * Atomically move `installId` from `fromState` to `toState`, fenced on
@@ -347,6 +345,13 @@ export interface ModuleInstallStore {
     fenceToken: string,
     options?: TransitionOptions,
   ): Promise<TransitionResult>
+
+  /**
+   * Record that this install's Assistant and webhook are off, which frees its
+   * module for another install (migration 052). Fenced on `fenceToken`:
+   * `false` means another worker has taken over. Safe to repeat.
+   */
+  markAccessEnded(installId: string, fenceToken: string): Promise<boolean>
 
   /** Every event for `installId`, oldest first — the full audit trail migration 030's `module_install_events` table exists to hold. */
   listEvents(installId: string): Promise<ModuleInstallEvent[]>
@@ -498,8 +503,8 @@ function toEventRecord(row: ModuleInstallEventRow): ModuleInstallEvent {
 /** Create a {@link ModuleInstallStore} backed by `db`. */
 export function createModuleInstallStore(db: Db): ModuleInstallStore {
   return {
-    async create(input, actorAgentId = null) {
-      const created = db.transaction(async (tx) => {
+    async create(input, actorAgentId = null, outerTx) {
+      const insert = async (tx: Queryable) => {
         const inserted = await tx.query<ModuleInstallRow>(
           `INSERT INTO module_installs (
              idempotency_key, module_slug, entitlement_id, domain, environment,
@@ -538,7 +543,8 @@ export function createModuleInstallStore(db: Db): ModuleInstallStore {
           [input.idempotencyKey],
         )
         return toInstallRecord(existing[0])
-      })
+      }
+      const created = outerTx === undefined ? db.transaction(insert) : insert(outerTx)
       return created.catch((cause: { code?: unknown; message?: unknown }) => {
         if (cause?.code === '23505' && String(cause.message).includes('module_installs_one_live')) {
           throw new ModuleAlreadyInstalledError(input.moduleSlug)
@@ -547,8 +553,8 @@ export function createModuleInstallStore(db: Db): ModuleInstallStore {
       })
     },
 
-    async list() {
-      const rows = await db.query<ModuleInstallRow>(
+    async list(tx) {
+      const rows = await (tx ?? db).query<ModuleInstallRow>(
         `SELECT ${INSTALL_COLUMNS} FROM module_installs ORDER BY created_at DESC, id`,
       )
       return rows.map(toInstallRecord)
@@ -644,9 +650,19 @@ export function createModuleInstallStore(db: Db): ModuleInstallStore {
           ])
         }
 
+        if (options?.activateWebhookEndpointId !== undefined) {
+          await tx.query(
+            `UPDATE webhook_endpoints
+             SET status = 'active', consecutive_failures = 0, updated_at = now()
+             WHERE id = $1`,
+            [options.activateWebhookEndpointId],
+          )
+        }
+
+        // The Agent who asked may have been deleted before the queue got here.
         await tx.query(
           `INSERT INTO module_install_events (install_id, from_state, to_state, actor_agent_id, detail)
-           VALUES ($1, $2, $3, $4, $5)`,
+           VALUES ($1, $2, $3, (SELECT id FROM agents WHERE id = $4), $5)`,
           [
             installId,
             fromState,
@@ -658,6 +674,16 @@ export function createModuleInstallStore(db: Db): ModuleInstallStore {
 
         return { ok: true, install: toInstallRecord(row) }
       })
+    },
+
+    async markAccessEnded(installId, fenceToken) {
+      const rows = await db.query(
+        `UPDATE module_installs SET access_ended_at = COALESCE(access_ended_at, now())
+         WHERE id = $1 AND lease_token = $2
+         RETURNING id`,
+        [installId, fenceToken],
+      )
+      return rows.length > 0
     },
 
     async listEvents(installId) {

@@ -11,7 +11,7 @@
 
 import { createHash } from 'node:crypto'
 import { verifyStepUpToken } from '../auth/webauthn-token.js'
-import type { Db } from '../db/client.js'
+import type { Db, Queryable } from '../db/client.js'
 import type { Keyring } from '../mail/reply-token.js'
 import type { VercelConnectionCheck } from '../modules/deploy/vercel-adapter.js'
 import type { AgentRecord } from '../store/agents.js'
@@ -114,6 +114,15 @@ export async function authorizeChange(
   }
 }
 
+/** Whether `agentId` is an active admin right now, holding that true until `tx` ends. */
+export async function isStillAdmin(tx: Queryable, agentId: string): Promise<boolean> {
+  const rows = await tx.query(
+    "SELECT 1 FROM agents WHERE id = $1 AND role = 'admin' AND status = 'active' FOR SHARE",
+    [agentId],
+  )
+  return rows.length > 0
+}
+
 // --- wire shape ----------------------------------------------------------
 
 function toHostingJson(connection: VercelConnectionRecord) {
@@ -170,8 +179,11 @@ const SETTLED_STATES: ReadonlySet<ModuleInstallState> = new Set([
 ])
 
 /** An install in progress uses the connection it started with, so taking that away would break it. */
-async function refuseWhileInstalling(deps: ModulesApiDeps): Promise<Response | null> {
-  const installs = await deps.installs.store.list()
+async function refuseWhileInstalling(
+  deps: ModulesApiDeps,
+  tx?: Queryable,
+): Promise<Response | null> {
+  const installs = await deps.installs.store.list(tx)
   return installs.every((install) => SETTLED_STATES.has(install.state))
     ? null
     : apiError(
@@ -179,6 +191,18 @@ async function refuseWhileInstalling(deps: ModulesApiDeps): Promise<Response | n
         'install_in_progress',
         'A module is being installed. Wait for it to finish, or cancel it, first.',
       )
+}
+
+/**
+ * The current connection, locked so no install can start on it before `tx`
+ * ends, or the refusal if one already has.
+ */
+async function lockConnection(
+  tx: Queryable,
+  deps: ModulesApiDeps,
+): Promise<VercelConnectionRecord | null | Response> {
+  await tx.query('SELECT 1 FROM vercel_connections WHERE revoked_at IS NULL FOR UPDATE')
+  return (await refuseWhileInstalling(deps, tx)) ?? deps.connections.getActive(tx)
 }
 
 // --- /api/v1/modules/hosting ----------------------------------------------
@@ -216,12 +240,9 @@ export async function handlePutModuleHosting(
   const tokenFingerprint = fingerprintOfToken(token)
   const connection = await deps.db.transaction(async (tx) => {
     // Asking Vercel can take a while. The admin may have lost the role meanwhile.
-    const stillAdmin = await tx.query(
-      "SELECT 1 FROM agents WHERE id = $1 AND role = 'admin' AND status = 'active' FOR SHARE",
-      [auth.agent.id],
-    )
-    if (stillAdmin.length === 0) return null
-    const current = await deps.connections.getActive(tx)
+    if (!(await isStillAdmin(tx, auth.agent.id))) return ADMIN_REQUIRED()
+    const current = await lockConnection(tx, deps)
+    if (current instanceof Response) return current
     if (current !== null) await deps.connections.revoke(current.id, tx)
     const created = await deps.connections.connect(
       { teamId, token, tokenFingerprint, connectedByAgentId: auth.agent.id },
@@ -234,7 +255,7 @@ export async function handlePutModuleHosting(
     })
     return created
   })
-  if (connection === null) return ADMIN_REQUIRED()
+  if (connection instanceof Response) return connection
   return json(200, { hosting: toHostingJson(connection) })
 }
 
@@ -255,17 +276,19 @@ export async function handleDeleteModuleHosting(
   if (busy !== null) return busy
   if (!(await auth.consumeStepUp())) return STEP_UP_REQUIRED()
 
-  await deps.db.transaction(async (tx) => {
-    const current = await deps.connections.getActive(tx)
+  const refusal = await deps.db.transaction(async (tx) => {
+    const current = await lockConnection(tx, deps)
+    if (current instanceof Response) return current
     // `false`: another admin disconnected it first, and that is already recorded.
-    if (current === null || !(await deps.connections.revoke(current.id, tx))) return
+    if (current === null || !(await deps.connections.revoke(current.id, tx))) return null
     await recordModuleAdminEvent(tx, {
       agentId: auth.agent.id,
       action: 'hosting_disconnected',
       detail: { teamId: current.teamId, tokenFingerprint: current.tokenFingerprint },
     })
+    return null
   })
-  return noContent()
+  return refusal ?? noContent()
 }
 
 // --- /api/v1/modules/license ----------------------------------------------

@@ -123,7 +123,7 @@
  * when no handlers are registered, before this query is built.
  */
 
-import type { Db, SqlValue } from '../../../db/client.js'
+import type { Db, Queryable, SqlValue } from '../../../db/client.js'
 import type {
   EnqueueOptions,
   QueueHandlerResult,
@@ -203,6 +203,8 @@ export interface QueueStats {
 
 /** The `QueueProvider` this module builds, plus the poll-drain method the interface deliberately doesn't model (module doc). */
 export interface PostgresQueue extends QueueProvider {
+  /** {@link QueueProvider.enqueue} inside the caller's own transaction, so the job exists exactly when the caller's other writes do. */
+  enqueueInTx<T>(tx: Queryable, topic: string, payload: T, opts?: EnqueueOptions): Promise<void>
   /** Claim and process one bounded batch of ready jobs. See the module doc for the full claim/apply-outcome contract. */
   drainOnce(deps: DrainDeps, opts?: DrainOnceOptions): Promise<DrainReport>
   /** Point-in-time queue health, for a smoke checklist or alerting. */
@@ -328,17 +330,25 @@ export function createPostgresQueue(db: Db, options?: PostgresQueueOptions): Pos
   const baseBackoffSeconds = options?.baseBackoffSeconds ?? DEFAULT_BASE_BACKOFF_SECONDS
   const maxBackoffSeconds = options?.maxBackoffSeconds ?? DEFAULT_MAX_BACKOFF_SECONDS
 
+  async function insertJob(
+    on: Queryable,
+    topic: string,
+    payload: unknown,
+    opts?: EnqueueOptions,
+  ): Promise<void> {
+    const delaySeconds = opts?.delaySeconds ?? 0
+    const dedupeKey = opts?.dedupeKey ?? null
+    await on.query(
+      `INSERT INTO queue_jobs (topic, payload, dedupe_key, run_after)
+       VALUES ($1, $2::jsonb, $3, now() + make_interval(secs => $4::float8))
+       ON CONFLICT (topic, dedupe_key) WHERE dedupe_key IS NOT NULL AND dead_lettered_at IS NULL DO NOTHING`,
+      [topic, JSON.stringify(payload), dedupeKey, delaySeconds],
+    )
+  }
+
   return {
-    async enqueue<T>(topic: string, payload: T, opts?: EnqueueOptions): Promise<void> {
-      const delaySeconds = opts?.delaySeconds ?? 0
-      const dedupeKey = opts?.dedupeKey ?? null
-      await db.query(
-        `INSERT INTO queue_jobs (topic, payload, dedupe_key, run_after)
-         VALUES ($1, $2::jsonb, $3, now() + make_interval(secs => $4::float8))
-         ON CONFLICT (topic, dedupe_key) WHERE dedupe_key IS NOT NULL AND dead_lettered_at IS NULL DO NOTHING`,
-        [topic, JSON.stringify(payload), dedupeKey, delaySeconds],
-      )
-    },
+    enqueue: (topic, payload, opts) => insertJob(db, topic, payload, opts),
+    enqueueInTx: insertJob,
 
     async drainOnce(deps: DrainDeps, opts?: DrainOnceOptions): Promise<DrainReport> {
       const topics = Object.keys(deps.handlers)

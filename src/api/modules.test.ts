@@ -95,6 +95,9 @@ describe('Module setup API', () => {
     const loadRelease = vi.fn(async (): Promise<ReleaseDetails> => DETAILS)
     const installs = createModuleInstallStore(database)
     const jobs: ModuleInstallJob[] = []
+    const enqueueJob = vi.fn(async (job: ModuleInstallJob) => {
+      jobs.push(job)
+    })
     const sender: EmailSender = { maxSendMs: 30_000, send: async () => ({}) }
     const api = createInboxApi({
       store: createConversationStore(database),
@@ -132,11 +135,7 @@ describe('Module setup API', () => {
               license: createModuleLicenseStore(database, LICENSE_KEY),
               installs: {
                 store: installs,
-                queue: {
-                  async enqueue(_topic, payload) {
-                    jobs.push(payload as ModuleInstallJob)
-                  },
-                },
+                enqueueJob,
                 fetchCatalog,
                 loadRelease,
                 settingsKey: SETTINGS_KEY,
@@ -201,6 +200,7 @@ describe('Module setup API', () => {
       loadRelease,
       installs,
       jobs,
+      enqueueJob,
       createAgent,
       call,
       stepUp,
@@ -604,6 +604,92 @@ describe('Module setup API', () => {
     expect((await remove()).status).toBe(202)
     expect(await t.runJob()).toEqual({ kind: 'ack' })
     expect((await t.install()).status).toBe(202)
+    const list = (await t.call('GET', '/modules/installs')).json.installs
+    expect(list.map((i: { status: string }) => i.status)).toEqual(['installing', 'removed'])
+  })
+
+  it('starts nothing if the admin or the hosting changed while the release was being fetched', async () => {
+    const t = await ready()
+    t.loadRelease.mockImplementationOnce(async () => {
+      await t.call('PUT', '/modules/hosting', {
+        ...HOSTING,
+        token: 'vercel-token-SECRET-new',
+        stepUpToken: await t.stepUp('modules.hosting.connect'),
+      })
+      return DETAILS
+    })
+    expect((await t.install()).json.error.code).toBe('hosting_required')
+
+    t.loadRelease.mockImplementationOnce(async () => {
+      await t.db.query("UPDATE agents SET role = 'agent' WHERE id = $1", [t.admin])
+      return DETAILS
+    })
+    expect((await t.install()).status).toBe(403)
+    expect(t.jobs).toHaveLength(0)
+    expect(await t.installs.list()).toHaveLength(0)
+  })
+
+  it('does not replace hosting under an install that started while Vercel was being asked', async () => {
+    const t = await ready()
+    const before = await t.connections.getActive()
+    t.checkVercelConnection.mockImplementationOnce(async () => {
+      expect((await t.install()).status).toBe(202)
+      return 'ok'
+    })
+    const replaced = await t.call('PUT', '/modules/hosting', {
+      ...HOSTING,
+      stepUpToken: await t.stepUp('modules.hosting.connect'),
+    })
+    expect([replaced.status, replaced.json.error.code]).toEqual([409, 'install_in_progress'])
+    expect((await t.connections.getActive())?.id).toBe(before?.id)
+  })
+
+  it('leaves no install behind when its job cannot be queued', async () => {
+    const t = await ready()
+    t.enqueueJob.mockRejectedValueOnce(new Error('queue down'))
+    await t.install().catch(() => {})
+    expect(await t.installs.list()).toHaveLength(0)
+    expect((await t.install()).status).toBe(202)
+  })
+
+  it('finishes a removal whose requester has since been deleted', async () => {
+    const t = await ready()
+    const { id } = (await t.install()).json.install
+    t.jobs.pop()
+    const other = await t.createAgent('other@example.test', 'admin')
+    const asked = await t.call(
+      'DELETE',
+      `/modules/installs/${id}`,
+      { stepUpToken: await t.stepUp(`modules.remove:${id}`, other) },
+      other,
+    )
+    expect(asked.status).toBe(202)
+    await t.db.query('DELETE FROM agents WHERE id = $1', [other])
+    expect(await t.runJob()).toEqual({ kind: 'ack' })
+    const { json } = await t.call('GET', `/modules/installs/${id}`)
+    expect(json.install.status).toBe('removed')
+    expect(json.events[1]).toMatchObject({ reason: 'removed_by_admin', agentId: null })
+  })
+
+  it('frees the module once its access is off, even while its project is still being deleted', async () => {
+    const t = await ready()
+    const { id } = (await t.install()).json.install
+    t.jobs.pop()
+    await t.db.query(
+      "UPDATE module_installs SET state = 'active', remote_project_id = 'prj_1' WHERE id = $1",
+      [id],
+    )
+    const remove = async () => {
+      await t.call('DELETE', `/modules/installs/${id}`, {
+        stepUpToken: await t.stepUp(`modules.remove:${id}`),
+      })
+      return t.runJob()
+    }
+    t.deleteProject.mockRejectedValueOnce(new Error('HTTP 500'))
+    expect((await remove())?.kind).toBe('retry')
+    expect((await t.install()).status).toBe(202)
+    t.jobs.pop()
+    expect(await remove()).toEqual({ kind: 'ack' })
     const list = (await t.call('GET', '/modules/installs')).json.installs
     expect(list.map((i: { status: string }) => i.status)).toEqual(['installing', 'removed'])
   })
