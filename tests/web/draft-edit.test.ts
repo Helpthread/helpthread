@@ -60,6 +60,13 @@ describe('plainTextDiffers', () => {
     expect(plainTextDiffers('OneTwo', '1. One\n2. Two')).toBe(false)
   })
 
+  it('stays fast on a long run of blank lines', () => {
+    const blank = `Intro${'\n'.repeat(40_000)}Hello`
+    const start = performance.now()
+    expect(plainTextDiffers(blank, 'Intro\nHello')).toBe(false)
+    expect(performance.now() - start).toBeLessThan(500)
+  })
+
   it('notices different wording, amounts and extra lines', () => {
     expect(plainTextDiffers('Your refund is $5.00', 'Your refund is $500')).toBe(true)
     expect(plainTextDiffers('Hello', 'Hello\nAlso, your account is closed.')).toBe(true)

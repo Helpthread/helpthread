@@ -125,7 +125,7 @@ export function DraftReview({
     } else if (result === null || result.code === 'network' || result.code === 'server_error') {
       // The request may have reached the engine. Trying again is safe: a draft
       // can only be approved once.
-      setError("Couldn't confirm the draft was sent. Try again: it can't be sent twice.")
+      setError("Couldn't confirm the draft was sent. Try again: a draft can only be approved once.")
       onResolved()
     } else {
       setError(result.message ?? 'Something went wrong. The draft is unchanged.')

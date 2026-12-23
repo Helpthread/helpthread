@@ -722,6 +722,15 @@ export function ConversationScreen({
     )?.id ?? null
   const [shownDiscardedIds, setShownDiscardedIds] = useState<string[]>([])
 
+  /** Opens another conversation, unless that would lose edits to a draft here. */
+  function openConversation(id: string): void {
+    if (editingDraftId !== null) {
+      showToast({ title: 'Approve or cancel your draft edits first' })
+      return
+    }
+    router.push(`/conversations/${id}`)
+  }
+
   useEffect(() => {
     return () => {
       if (deleteDisarmTimer.current !== null) clearTimeout(deleteDisarmTimer.current)
@@ -1381,7 +1390,7 @@ export function ConversationScreen({
               <IconButton
                 title="Previous conversation"
                 onClick={() => {
-                  if (position.prevId !== null) router.push(`/conversations/${position.prevId}`)
+                  if (position.prevId !== null) openConversation(position.prevId)
                 }}
                 style={{
                   opacity: position.prevId !== null ? 1 : 0.35,
@@ -1393,7 +1402,7 @@ export function ConversationScreen({
               <IconButton
                 title="Next conversation"
                 onClick={() => {
-                  if (position.nextId !== null) router.push(`/conversations/${position.nextId}`)
+                  if (position.nextId !== null) openConversation(position.nextId)
                 }}
                 style={{
                   opacity: position.nextId !== null ? 1 : 0.35,
@@ -1903,7 +1912,7 @@ export function ConversationScreen({
                     <button
                       key={prior.id}
                       type="button"
-                      onClick={() => router.push(`/conversations/${prior.id}`)}
+                      onClick={() => openConversation(prior.id)}
                       style={{
                         display: 'block',
                         width: '100%',

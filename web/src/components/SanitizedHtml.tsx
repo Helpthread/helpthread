@@ -46,9 +46,14 @@ export function hidesContent(html: string): boolean {
   return parseInert(html).head.querySelector('style, link') !== null
 }
 
-/** The words {@link SanitizedHtml} shows for `html`. */
+/** The words {@link SanitizedHtml} shows for `html`, with each block or `<br>` starting a new line. */
 export function visibleText(html: string): string {
-  return parseInert(sanitizeHtml(html)).body.textContent ?? ''
+  const { body } = parseInert(sanitizeHtml(html))
+  for (const el of body.querySelectorAll('br, p, div, li, tr, blockquote, pre, h1, h2, h3, h4')) {
+    el.before('\n')
+    el.after('\n')
+  }
+  return body.textContent ?? ''
 }
 
 /** Parses without running scripts or fetching anything. */

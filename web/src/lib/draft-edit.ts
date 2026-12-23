@@ -7,7 +7,9 @@ import type { DraftEdit } from './api-types.js'
  */
 export function plainTextDiffers(visibleText: string, bodyText: string | null): boolean {
   if (bodyText === null) return false
-  const words = (text: string) => text.replace(/^\s*(?:[-*•]|\d+[.)])\s+/gm, '').replace(/\s+/g, '')
+  // Only spaces and tabs before a marker: \s would also rescan every following blank line.
+  const words = (text: string) =>
+    text.replace(/^[^\S\r\n]*(?:[-*•]|\d+[.)])\s+/gm, '').replace(/\s+/g, '')
   return words(visibleText) !== words(bodyText)
 }
 
