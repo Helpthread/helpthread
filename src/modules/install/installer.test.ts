@@ -6,6 +6,7 @@ import type { QueueMessage } from '../../providers/queue.js'
 import { type AssistantStore, createAssistantStore } from '../../store/assistants.js'
 import {
   createModuleInstallStore,
+  ModuleAlreadyInstalledError,
   type ModuleInstallStore,
   ModuleInstallTransitionError,
 } from '../../store/module-installs.js'
@@ -1173,6 +1174,10 @@ describe('createModuleInstallHandler', () => {
     ).rejects.toThrow('simulated database outage')
     expect((await fixtures.installs.get(install.id))?.state).toBe('cleanup_pending')
     expect((await fixtures.assistants.list())[0].status).toBe('active')
+    // Its credentials still work, so the module can't be installed a second time.
+    await expect(
+      fixtures.installs.create(newInstallInput(fixtures.connectionId)),
+    ).rejects.toBeInstanceOf(ModuleAlreadyInstalledError)
 
     databaseDown = false
     const [agent] = await fixtures.db.query<{ id: string }>('SELECT id FROM agents')
@@ -1181,6 +1186,60 @@ describe('createModuleInstallHandler', () => {
     expect((await fixtures.installs.get(install.id))?.state).toBe('abandoned')
     expect((await fixtures.assistants.list())[0].status).toBe('disabled')
     expect(calls.deleteProject).toBe(1)
+  })
+
+  it('a removal deletes a project whose id was never recorded, by its name', async () => {
+    const fixtures = await freshFixtures()
+    const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
+    const { provider, projects } = createFakeDeployProvider()
+    const deleted: string[] = []
+    const deps = baseDeps(fixtures, {
+      ...provider,
+      async createProject(input) {
+        await provider.createProject(input)
+        throw new Error('simulated lost response')
+      },
+      async deleteProject({ projectId }) {
+        deleted.push(projectId)
+      },
+    })
+    const handler = createModuleInstallHandler(deps)
+    expect((await handler(makeMessage({ installId: install.id }))).kind).toBe('retry')
+
+    const [agent] = await fixtures.db.query<{ id: string }>('SELECT id FROM agents')
+    await handler(makeMessage({ installId: install.id, removedByAgentId: agent.id }))
+    expect((await fixtures.installs.get(install.id))?.state).toBe('abandoned')
+    expect(deleted).toEqual([...projects.keys()])
+  })
+
+  it('a worker that lost the install cannot turn its webhook back on after a removal', async () => {
+    const fixtures = await freshFixtures()
+    const install = await fixtures.installs.create(newInstallInput(fixtures.connectionId))
+    const { provider } = createFakeDeployProvider()
+    const [agent] = await fixtures.db.query<{ id: string }>('SELECT id FROM agents')
+    const slowInstalls: ModuleInstallStore = {
+      ...fixtures.installs,
+      async transition(id, from, to, fence, options) {
+        if (to === 'active') {
+          // This worker stalls past its lease, and a removal runs meanwhile.
+          await fixtures.db.query(
+            "UPDATE module_installs SET lease_expires_at = now() - interval '1 second'",
+          )
+          const removal = makeMessage({ installId: id, removedByAgentId: agent.id })
+          const removed = await createModuleInstallHandler(baseDeps(fixtures, provider))(removal)
+          expect(removed).toEqual({ kind: 'ack' })
+        }
+        return fixtures.installs.transition(id, from, to, fence, options)
+      },
+    }
+    await createModuleInstallHandler(
+      baseDeps(fixtures, provider, {
+        installs: slowInstalls,
+        challenge: { send: correctChallengeSend(fixtures.installs, install.id) },
+      }),
+    )(makeMessage({ installId: install.id, operatorEnvVars: { THIRD_PARTY_KEY: 'x' } }))
+    expect((await fixtures.installs.get(install.id))?.state).toBe('abandoned')
+    expect((await fixtures.webhookEndpoints.list()).map((e) => e.status)).toEqual(['disabled'])
   })
 
   it('a permanent failure disables a previously-recorded webhook endpoint before reaching its terminal state', async () => {
@@ -1357,9 +1416,7 @@ describe('createModuleInstallHandler', () => {
     )
 
     // A later, ordinary redelivery re-enters `endpoint_verified` and
-    // reconciles the endpoint BEFORE attempting the CAS to `active` — FIX
-    // 1b's `ensureEndpointActive`, run unconditionally on every entry into
-    // this state.
+    // turns the endpoint on together with the CAS to `active`.
     const recoveredDeps = baseDeps(fixtures, provider, {
       challenge: { send: correctChallengeSend(fixtures.installs, install.id) },
     })

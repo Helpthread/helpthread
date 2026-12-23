@@ -8,14 +8,10 @@
  * (`src/modules/install/installer.ts`).
  */
 
+import type { Queryable } from '../db/client.js'
 import type { CatalogFeedResult } from '../modules/catalog/marketplace-client.js'
-import {
-  encryptSettings,
-  MODULE_INSTALL_TOPIC,
-  type ModuleInstallJob,
-} from '../modules/install/installer.js'
+import { encryptSettings, type ModuleInstallJob } from '../modules/install/installer.js'
 import type { ReleaseDetails } from '../modules/install/release.js'
-import type { QueueProvider } from '../providers/queue.js'
 import type { AgentRecord } from '../store/agents.js'
 import {
   ModuleAlreadyInstalledError,
@@ -28,6 +24,7 @@ import { ModuleLicenseDecryptError } from '../store/module-license.js'
 import {
   ADMIN_REQUIRED,
   authorizeChange,
+  isStillAdmin,
   type ModulesApiDeps,
   STEP_UP_REQUIRED,
   UNAUTHORIZED,
@@ -38,7 +35,8 @@ import { isUuid } from './uuid.js'
 /** What the install routes need beyond {@link ModulesApiDeps}. */
 export interface ModuleInstallsApiDeps {
   store: ModuleInstallStore
-  queue: QueueProvider
+  /** Hand `job` to the installer's queue as part of `tx`, so an accepted request always has its job. */
+  enqueueJob(job: ModuleInstallJob, tx: Queryable): Promise<void>
   fetchCatalog(): Promise<CatalogFeedResult>
   loadRelease(params: { slug: string; version: string }): Promise<ReleaseDetails>
   /** Must be the installer's own `encryptionKey`, which decrypts what this encrypts. */
@@ -52,6 +50,7 @@ const VERSION_PATTERN = /^[0-9A-Za-z.+-]{1,64}$/
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/
 
 const NOT_FOUND = () => apiError(404, 'not_found', 'No such install.')
+const HOSTING_REQUIRED = () => apiError(409, 'hosting_required', 'Connect your Vercel team first.')
 const LICENSE_REQUIRED = () => apiError(409, 'license_required', 'Add your license key first.')
 
 function refuseNonAdmin(actingAgent: AgentRecord | null): Response | null {
@@ -285,9 +284,7 @@ export async function handleInstallModule(
   if (auth instanceof Response) return auth
 
   const connection = await deps.connections.getActive()
-  if (connection === null) {
-    return apiError(409, 'hosting_required', 'Connect your Vercel team first.')
-  }
+  if (connection === null) return HOSTING_REQUIRED()
   const license = await deps.license.getDisplayInfo()
   if (license === null) return LICENSE_REQUIRED()
   const details = await loadRelease(release, deps)
@@ -308,34 +305,55 @@ export async function handleInstallModule(
   }
 
   if (!(await auth.consumeStepUp())) return STEP_UP_REQUIRED()
-  let install: ModuleInstallRecord
+  const { store, settingsKey, domain, enqueueJob } = deps.installs
+  let install: ModuleInstallRecord | Response
   try {
-    install = await deps.installs.store.create(
-      {
-        // One confirmation starts one install.
-        idempotencyKey: auth.stepUpNonce,
-        moduleSlug: release.slug,
-        entitlementId: license.fingerprint,
-        domain: deps.installs.domain,
-        vercelConnectionId: connection.id,
-        desiredReleaseVersion: release.version,
-        artifactDigest: details.manifest.artifactSha256,
-        manifestKeyId: details.manifest.keyId,
-      },
-      auth.agent.id,
-    )
+    install = await deps.db.transaction(async (tx) => {
+      // Fetching the release can take a while. The admin may have lost the role
+      // meanwhile, or the hosting connection may have been replaced. Locking the
+      // connection also makes a change of hosting wait, and then see this install.
+      if (!(await isStillAdmin(tx, auth.agent.id))) return ADMIN_REQUIRED()
+      const connected = await tx.query(
+        'SELECT 1 FROM vercel_connections WHERE id = $1 AND revoked_at IS NULL FOR SHARE',
+        [connection.id],
+      )
+      if (connected.length === 0) return HOSTING_REQUIRED()
+      const created = await store.create(
+        {
+          // One confirmation starts one install.
+          idempotencyKey: auth.stepUpNonce,
+          moduleSlug: release.slug,
+          entitlementId: license.fingerprint,
+          domain,
+          vercelConnectionId: connection.id,
+          desiredReleaseVersion: release.version,
+          artifactDigest: details.manifest.artifactSha256,
+          manifestKeyId: details.manifest.keyId,
+        },
+        auth.agent.id,
+        tx,
+      )
+      await enqueueJob(
+        {
+          installId: created.id,
+          settingsCiphertext: encryptSettings(settings, settingsKey),
+          allowTriage,
+        },
+        tx,
+      )
+      return created
+    })
   } catch (err) {
     if (err instanceof ModuleAlreadyInstalledError) {
-      return apiError(409, 'already_installed', 'This module is already installed or installing.')
+      return apiError(
+        409,
+        'already_installed',
+        'This module is already installed, or is still being installed or removed.',
+      )
     }
     throw err
   }
-  const job: ModuleInstallJob = {
-    installId: install.id,
-    settingsCiphertext: encryptSettings(settings, deps.installs.settingsKey),
-    allowTriage,
-  }
-  await deps.installs.queue.enqueue(MODULE_INSTALL_TOPIC, job)
+  if (install instanceof Response) return install
   return json(202, {
     install: toInstallJson(install, await deps.installs.store.listEvents(install.id)),
   })
@@ -358,11 +376,18 @@ export async function handleRemoveModuleInstall(
   if (install === null) return NOT_FOUND()
 
   if (!(await auth.consumeStepUp())) return STEP_UP_REQUIRED()
-  const job: ModuleInstallJob = {
-    installId: install.id,
-    settingsCiphertext: encryptSettings({}, deps.installs.settingsKey),
-    removedByAgentId: auth.agent.id,
-  }
-  await deps.installs.queue.enqueue(MODULE_INSTALL_TOPIC, job)
-  return json(202, {})
+  const { enqueueJob, settingsKey } = deps.installs
+  const accepted = await deps.db.transaction(async (tx) => {
+    if (!(await isStillAdmin(tx, auth.agent.id))) return false
+    await enqueueJob(
+      {
+        installId: install.id,
+        settingsCiphertext: encryptSettings({}, settingsKey),
+        removedByAgentId: auth.agent.id,
+      },
+      tx,
+    )
+    return true
+  })
+  return accepted ? json(202, {}) : ADMIN_REQUIRED()
 }

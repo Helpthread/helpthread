@@ -13,7 +13,7 @@
  * (the webhook case fails the pre-verify checks first).
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Db, Row, SqlValue } from '../db/client.js'
 import { createPgliteDb } from '../db/client.js'
 import { migrate } from '../db/migrate.js'
@@ -143,6 +143,9 @@ describe('buildApp — end-to-end wiring over PGlite', () => {
       artifactDigest: 'a',
       manifestKeyId: 'k',
     })
+    await db.query("UPDATE module_installs SET remote_project_id = 'prj_1'")
+    const vercel = vi.fn(async (_url: string) => new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', vercel)
     await createPostgresQueue(db).enqueue(MODULE_INSTALL_TOPIC, {
       installId: install.id,
       settingsCiphertext: '',
@@ -158,7 +161,11 @@ describe('buildApp — end-to-end wiring over PGlite', () => {
       }),
     )
     expect(res.status).toBe(200)
+    vi.unstubAllGlobals()
     expect((await createModuleInstallStore(db).get(install.id))?.state).toBe('abandoned')
+    expect(vercel.mock.calls.map(([url]) => url)).toEqual([
+      expect.stringContaining('https://api.vercel.com/v9/projects/prj_1'),
+    ])
   })
 
   it('drives the watch-maintenance cron endpoint: authenticated GET → 200 report (0 active mailboxes)', async () => {

@@ -550,7 +550,7 @@ export async function buildApp(
             license: moduleInstaller.license,
             installs: {
               store: moduleInstaller.installs,
-              queue,
+              enqueueJob: (job, tx) => queue.enqueueInTx(tx, MODULE_INSTALL_TOPIC, job),
               fetchCatalog: fetchFeed,
               loadRelease: (release) => loadReleaseDetails(release, moduleInstaller.getLicenseKey),
               settingsKey: config.tokenEncryptionKey,
@@ -622,7 +622,8 @@ export async function buildApp(
           assistants: assistantStore,
           webhookEndpoints: webhookEndpointStore,
           catalog: createInstallCatalogClient(moduleInstaller.getLicenseKey),
-          createDeployProvider: createVercelDeployProvider,
+          createDeployProvider: (input) =>
+            createVercelDeployProvider({ ...input, fetchImpl: fetch }),
           enqueueInstallJob: (job, delaySeconds) =>
             queue.enqueue(MODULE_INSTALL_TOPIC, job, { delaySeconds }),
           publicBaseUrl: config.publicBaseUrl,

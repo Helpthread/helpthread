@@ -264,7 +264,7 @@ export interface ModuleInstallerDeps {
   webhookEndpoints: WebhookEndpointStore
   catalog: InstallCatalogClient
   /** Build a `DeployProvider` bound to one connection's team + decrypted token. Production wires this to `../deploy/vercel-adapter.ts`'s `createVercelDeployProvider`; tests supply a fake. Called once per invocation, never cached across installs — see `../deploy/vercel-adapter.ts`'s own team-binding discipline, which this respects by never reusing a provider instance across a different `teamId`. */
-  createDeployProvider(input: { teamId: string; token: string }): DeployProvider
+  createDeployProvider: (input: { teamId: string; token: string }) => DeployProvider
   /** Overrides artifact extraction — see {@link ExtractArtifactFn}. Defaults to {@link defaultExtractArtifact}. */
   extractArtifact?: ExtractArtifactFn
   /** Overrides token minting — tests only; production always uses `../../auth/assistant-token.ts`'s real `mintAssistantToken`. */
@@ -599,23 +599,27 @@ async function revokeIssuedCredentials(
   await deps.assistants.patch(assistantId, { status: 'disabled' })
 }
 
+/** The webhook endpoint {@link stepBootstrapPending} recorded for `installId`, read off the one event that ever records it. `undefined` if the install never got that far. */
+async function loadWebhookEndpointId(
+  installs: ModuleInstallStore,
+  installId: string,
+): Promise<string | undefined> {
+  const events = await installs.listEvents(installId)
+  const event = [...events].reverse().find((e) => e.toState === 'endpoint_verified')
+  return (event?.detail as { webhookEndpointId?: string } | undefined)?.webhookEndpointId
+}
+
 /**
- * Disable the webhook endpoint {@link stepBootstrapPending} recorded for
- * `installId`, if any — the requirement that a failed install never leaves
- * a live endpoint receiving real customer events. Reads the
- * `webhookEndpointId` off the `endpoint_verified` audit event (the one
- * place it is ever recorded); a no-op if that event doesn't exist (the
- * install never got that far). Propagates a genuine failure exactly like
+ * Disable the webhook endpoint recorded for `installId`, if any — the
+ * requirement that a failed install never leaves a live endpoint receiving
+ * real customer events. Propagates a genuine failure exactly like
  * {@link revokeIssuedCredentials} — see that function's doc.
  */
 async function disableRecordedEndpoint(
   deps: ModuleInstallerDeps,
   installId: string,
 ): Promise<void> {
-  const events = await deps.installs.listEvents(installId)
-  const event = [...events].reverse().find((e) => e.toState === 'endpoint_verified')
-  const webhookEndpointId = (event?.detail as { webhookEndpointId?: string } | undefined)
-    ?.webhookEndpointId
+  const webhookEndpointId = await loadWebhookEndpointId(deps.installs, installId)
   if (webhookEndpointId === undefined) return
   await deps.webhookEndpoints.patch(webhookEndpointId, { status: 'disabled' })
 }
@@ -718,6 +722,9 @@ async function finalizeCleanup(
   try {
     await revokeIssuedCredentials(deps, install.id)
     await disableRecordedEndpoint(deps, install.id)
+    if (!(await deps.installs.markAccessEnded(install.id, install.leaseToken))) {
+      return { kind: 'ack' }
+    }
     if (targetState === 'abandoned') projectDeleted = await deleteRemoteProject(deps, install)
   } catch {
     // Release before retrying. The handler's outer `finally` releases with
@@ -756,19 +763,27 @@ async function finalizeCleanup(
  * Delete the hosting project of an install being removed. A replaced token for
  * the same team still can. `false` when that team is no longer connected, so
  * the operator has to delete the project.
+ *
+ * An install stopped while creating its project may have one whose id was never
+ * recorded. Its name is unique to this install, so that finds it.
  */
 async function deleteRemoteProject(
   deps: ModuleInstallerDeps,
   install: ModuleInstallRecord,
 ): Promise<boolean> {
-  if (install.remoteProjectId === null) return true
+  let project = install.remoteProjectId
+  if (project === null) {
+    const events = await deps.installs.listEvents(install.id)
+    if (!events.some((event) => event.toState === 'credentials_issued')) return true
+    project = projectNameFor(install)
+  }
   const original = await deps.connections.get(install.vercelConnectionId)
   const connection = await deps.connections.getActive()
   if (connection === null || connection.teamId !== original?.teamId) return false
   const token = await deps.connections.getToken(connection.id)
   await deps
     .createDeployProvider({ teamId: connection.teamId, token })
-    .deleteProject({ teamId: connection.teamId, projectId: install.remoteProjectId })
+    .deleteProject({ teamId: connection.teamId, projectId: project })
   return true
 }
 
@@ -916,39 +931,6 @@ async function ensureAssistantMatchesCredentials(
   if (existing.status !== 'active') {
     await deps.assistants.patch(assistantId, { status: 'active' })
   }
-}
-
-/**
- * Ensure the webhook endpoint {@link stepBootstrapPending} recorded for
- * `install` is `'active'` — called on EVERY entry into the
- * `endpoint_verified` state, BEFORE this state's own CAS to `active`
- * (mirroring {@link ensureAssistantMatchesCredentials}'s
- * reconcile-before-the-next-transition shape for `credentials_issued`).
- * Reads the id off the `endpoint_verified` event's own recorded detail —
- * never a local variable a possibly-crashed earlier attempt might have
- * held — so a fresh delivery re-entering this state after ANY crash (in
- * particular, between `stepBootstrapPending`'s CAS committing and this
- * promote running) reconciles exactly the same way a first-time pass
- * does. `WebhookEndpointStore.patch` is a plain idempotent `UPDATE`, so
- * repeating it on an already-`active` row is a no-op. Throws (a bug, not a
- * transient failure) if no `endpoint_verified` event is recorded — the
- * caller is only ever reached from that state, which cannot happen without
- * one.
- */
-async function ensureEndpointActive(
-  deps: ModuleInstallerDeps,
-  install: ModuleInstallRecord,
-): Promise<void> {
-  const events = await deps.installs.listEvents(install.id)
-  const event = [...events].reverse().find((e) => e.toState === 'endpoint_verified')
-  const webhookEndpointId = (event?.detail as { webhookEndpointId?: string } | undefined)
-    ?.webhookEndpointId
-  if (webhookEndpointId === undefined) {
-    throw new Error(
-      `installer: install ${install.id} reached endpoint_verified with no webhookEndpointId recorded — this is a bug, not a transient failure`,
-    )
-  }
-  await deps.webhookEndpoints.patch(webhookEndpointId, { status: 'active' })
 }
 
 // --- step: planned -> credentials_issued ------------------------------
@@ -1724,10 +1706,12 @@ export function createModuleInstallHandler(
           }
 
           case 'endpoint_verified': {
-            // reconcile the endpoint to active BEFORE the CAS
-            // below, on every entry into this state — see
-            // `ensureEndpointActive`'s own doc.
-            await ensureEndpointActive(deps, install)
+            const webhookEndpointId = await loadWebhookEndpointId(deps.installs, install.id)
+            if (webhookEndpointId === undefined) {
+              throw new Error(
+                `installer: install ${install.id} reached endpoint_verified with no webhookEndpointId recorded — this is a bug, not a transient failure`,
+              )
+            }
             const outcome = await tryTransition(
               deps.installs,
               install.id,
@@ -1739,6 +1723,7 @@ export function createModuleInstallHandler(
                 // instant the module's real credentials are live in its
                 // own deployment — migration 032's doc comment.
                 deleteCredentialEscrow: true,
+                activateWebhookEndpointId: webhookEndpointId,
               },
             )
             if ('stop' in outcome) return outcome.stop
