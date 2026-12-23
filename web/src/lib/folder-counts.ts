@@ -5,15 +5,15 @@
  * Mine, and Assigned split client-of-the-server from the single open(50)
  * fetch (assignment folders show up to 50 unpaged, per the fidelity
  * checklist); Closed/Spam show "50+" once their first page's `nextCursor`
- * is non-null. Starred/Drafts are localStorage-only and merged in
- * client-side — see `mergeFolderCounts`.
+ * is non-null, and Needs review shows how many it loaded, plus "+".
+ * Starred/Drafts are localStorage-only and merged in client-side — see `mergeFolderCounts`.
  *
  * `selfId` (the caller's own Agent id, from `getMe()`) is required post
  * HT-54: "Mine" is real-Agent `assigneeAgentId === selfId` now, not the old
  * single-operator `'me'` sentinel.
  */
 
-import { listConversations } from './api'
+import { ApiError, listConversations } from './api'
 import type { ServerFolderCounts } from './folders'
 import { loadReviewQueue } from './review-queue'
 
@@ -24,12 +24,31 @@ function pageLabel(count: number, hasMore: boolean): string {
   return hasMore ? `${COUNT_LIMIT}+` : String(count)
 }
 
+/**
+ * This count is one decoration on the whole shell, so a failure to load it
+ * must not take the inbox down. It becomes '?', not '', because an empty count
+ * hides the folder and says nothing is waiting. A 401 still propagates, to
+ * reach the re-login redirect.
+ */
+async function reviewLabel(): Promise<string> {
+  try {
+    const { conversations, nextCursor } = await loadReviewQueue()
+    if (conversations.length === 0) return ''
+    // A page is 50 drafts, which can be far fewer than 50 conversations.
+    return `${conversations.length}${nextCursor !== null ? '+' : ''}`
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) throw error
+    console.error('Could not load the Needs review count', error)
+    return '?'
+  }
+}
+
 export async function loadFolderCounts(selfId: string): Promise<ServerFolderCounts> {
-  const [openPage, closedPage, spamPage, reviewPage] = await Promise.all([
+  const [openPage, closedPage, spamPage, review] = await Promise.all([
     listConversations({ folder: 'open', limit: COUNT_LIMIT }),
     listConversations({ folder: 'closed', limit: COUNT_LIMIT }),
     listConversations({ folder: 'spam', limit: COUNT_LIMIT }),
-    loadReviewQueue(),
+    reviewLabel(),
   ])
 
   const unassigned = openPage.conversations.filter((c) => c.assigneeAgentId === null).length
@@ -42,6 +61,6 @@ export async function loadFolderCounts(selfId: string): Promise<ServerFolderCoun
     assigned: assigned > 0 ? String(assigned) : '',
     closed: pageLabel(closedPage.conversations.length, closedPage.nextCursor !== null),
     spam: pageLabel(spamPage.conversations.length, spamPage.nextCursor !== null),
-    review: pageLabel(reviewPage.conversations.length, reviewPage.nextCursor !== null),
+    review,
   }
 }

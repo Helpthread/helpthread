@@ -121,9 +121,10 @@ export function InboxScreen({
 
   const showCheckboxColumn = folder !== 'starred' && folder !== 'drafts' && folder !== 'review'
 
-  const visible = [...conversations, ...extraPages].filter((c, index, all) => {
+  const seen = new Set<string>()
+  const visible = [...conversations, ...extraPages].filter((c) => {
     // A conversation with several drafts can turn up again on a later page.
-    if (folder === 'review') return all.findIndex((other) => other.id === c.id) === index
+    if (folder === 'review') return !seen.has(c.id) && seen.add(c.id)
     if (folder === 'unassigned') return c.assigneeAgentId === null
     if (folder === 'mine') return c.assigneeAgentId === selfId
     if (folder === 'assigned') return c.assigneeAgentId !== null

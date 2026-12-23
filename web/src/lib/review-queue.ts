@@ -9,7 +9,12 @@ import { type ConversationSummary, listDraftsAwaitingReview } from './api'
 export async function loadReviewQueue(
   cursor?: string,
 ): Promise<{ conversations: ConversationSummary[]; nextCursor: string | null }> {
-  const { drafts, nextCursor } = await listDraftsAwaitingReview(cursor)
+  let { drafts, nextCursor } = await listDraftsAwaitingReview(cursor)
+  // A page comes back empty when its conversations were just deleted. Older
+  // drafts can still be waiting behind it.
+  while (drafts.length === 0 && nextCursor !== null) {
+    ;({ drafts, nextCursor } = await listDraftsAwaitingReview(nextCursor))
+  }
   const rows = new Map<string, ConversationSummary>()
   for (const draft of drafts) {
     if (rows.has(draft.conversation.id)) continue
