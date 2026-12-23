@@ -2228,6 +2228,35 @@ ALTER TABLE assistants ADD COLUMN can_triage boolean NOT NULL DEFAULT false;
 `
 
 /**
+ * Migration 051 — what the module setup API stores: the operator's one
+ * marketplace license key (`src/store/module-license.ts` documents the
+ * one-row trick), and the append-only record of who changed it or the hosting
+ * connection (`src/store/module-admin-events.ts`).
+ */
+const MIGRATION_051_MODULE_SETUP = `
+CREATE TABLE module_license (
+  id              boolean PRIMARY KEY DEFAULT true CHECK (id),
+  key_ciphertext  bytea NOT NULL,
+  fingerprint     text NOT NULL,
+  last_four       text NOT NULL,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE module_admin_events (
+  id        uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  agent_id  uuid REFERENCES agents(id) ON DELETE SET NULL,
+  action    text NOT NULL CHECK (action IN (
+              'hosting_connected', 'hosting_disconnected', 'license_set', 'license_removed'
+            )),
+  at        timestamptz NOT NULL DEFAULT now(),
+  detail    jsonb NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE INDEX module_admin_events_at ON module_admin_events (at);
+ALTER TABLE module_license ENABLE ROW LEVEL SECURITY;
+ALTER TABLE module_admin_events ENABLE ROW LEVEL SECURITY;
+`
+
+/**
  * Every migration, in the order they must apply. `id` is the sole ordering
  * key (ascending) — array position is not relied upon, so re-sorting this
  * array by accident is harmless. Exported (read-only) so
@@ -2411,6 +2440,11 @@ export const MIGRATIONS: readonly Migration[] = [
     id: 50,
     name: 'assistant_can_triage',
     sql: MIGRATION_050_ASSISTANT_CAN_TRIAGE,
+  },
+  {
+    id: 51,
+    name: 'module_setup',
+    sql: MIGRATION_051_MODULE_SETUP,
   },
 ]
 

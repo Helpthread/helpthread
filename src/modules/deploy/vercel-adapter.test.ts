@@ -7,6 +7,7 @@ import { createLocalManualDeployProvider } from './local-manual.js'
 import type { DeployFile, DeployProvider } from './provider.js'
 import {
   assertPrebuiltArtifactOnly,
+  checkVercelConnection,
   createVercelDeployProvider,
   HostileArtifactError,
   VercelAdapterError,
@@ -294,6 +295,19 @@ describe('createVercelDeployProvider — redirect refusal', () => {
     await expect(provider.createProject({ teamId: TEAM_ID, name: 'ht-module-x' })).rejects.toThrow(
       /disallowed host/,
     )
+  })
+
+  it('refuses a redirect to the right host over plain HTTP, without sending the token there', async () => {
+    const redirect = new Response(null, {
+      status: 302,
+      headers: { location: 'http://api.vercel.com/v11/projects' },
+    })
+    const { fetchImpl, calls } = mockFetch([redirect])
+    const provider = createVercelDeployProvider(baseConfig(fetchImpl))
+    await expect(provider.createProject({ teamId: TEAM_ID, name: 'ht-module-x' })).rejects.toThrow(
+      /not HTTPS/,
+    )
+    expect(calls).toHaveLength(1)
   })
 
   it('follows a single same-host redirect', async () => {
@@ -622,5 +636,31 @@ describe('local-manual DeployProvider — proves the interface is vendor-neutral
         vars: [{ key: 'FOO\nINJECTED_VAR', value: 'bar', sensitive: false }],
       }),
     ).rejects.toThrow()
+  })
+})
+
+describe('checkVercelConnection', () => {
+  it('reads exactly the named team', async () => {
+    const { fetchImpl, calls } = mockFetch([jsonResponse({ id: TEAM_ID })])
+    expect(await checkVercelConnection(baseConfig(fetchImpl))).toBe('ok')
+    expect(new URL(calls[0].url).pathname).toBe(`/v2/teams/${TEAM_ID}`)
+  })
+
+  it.each([
+    [jsonResponse({ id: 'team_other' }), 'rejected'],
+    [jsonResponse({ error: { message: 'no' } }, 401), 'rejected'],
+    [jsonResponse({ error: { message: 'no' } }, 403), 'rejected'],
+    [jsonResponse({ error: { message: 'no' } }, 404), 'rejected'],
+    [jsonResponse({ error: { message: 'slow down' } }, 429), 'unreachable'],
+    [jsonResponse({}, 500), 'unreachable'],
+    [new Response('<html>'), 'unreachable'],
+  ])('maps a response to an outcome (%#)', async (response, outcome) => {
+    const { fetchImpl } = mockFetch([response])
+    expect(await checkVercelConnection(baseConfig(fetchImpl))).toBe(outcome)
+  })
+
+  it('reports a network failure as unreachable instead of throwing', async () => {
+    const { fetchImpl } = mockFetch([])
+    expect(await checkVercelConnection(baseConfig(fetchImpl))).toBe('unreachable')
   })
 })

@@ -56,13 +56,13 @@
  * This store additionally exposes no `updateTeamId`, and no general-purpose
  * `update`, at all: {@link VercelConnectionStore.connect} only INSERTs,
  * {@link VercelConnectionStore.recordVerification} only touches
- * `last_verified_at`, and {@link VercelConnectionStore.revoke} only touches
- * `revoked_at`. The trigger is the invariant the schema guarantees; the
+ * `last_verified_at`, and {@link VercelConnectionStore.revoke} only stamps
+ * `revoked_at` and erases the token. The trigger is the invariant the schema guarantees; the
  * narrow interface is what makes it obvious from this file alone that nothing
  * here could even attempt to violate it.
  */
 
-import type { Db } from '../db/client.js'
+import type { Db, Queryable } from '../db/client.js'
 import { decrypt, encrypt } from './token-crypto.js'
 
 /** A `vercel_connections` row, minus the ciphertext — see the module doc for why the token itself is never part of this shape. */
@@ -145,20 +145,20 @@ export interface VercelConnectionStore {
    * what actually enforces this; this call surfaces that as a typed error
    * rather than a raw unique-violation.
    */
-  connect(input: NewVercelConnection): Promise<VercelConnectionRecord>
+  connect(input: NewVercelConnection, tx?: Queryable): Promise<VercelConnectionRecord>
 
   /** Look up a connection by id, active or revoked. `null` if no row has that id. */
   get(id: string): Promise<VercelConnectionRecord | null>
 
   /** The current active (non-revoked) connection, or `null` if none is connected. At most one can ever exist (migration 030's partial unique index). */
-  getActive(): Promise<VercelConnectionRecord | null>
+  getActive(tx?: Queryable): Promise<VercelConnectionRecord | null>
 
   /**
    * Decrypt and return `id`'s bearer token. Internal use ONLY — the deploy
    * adapter authenticating its own outbound calls to Vercel's API. NEVER
    * return this value over any HTTP API, log it, or embed it in a thrown
-   * error — see the module doc. Throws if `id` doesn't exist or decryption
-   * fails (wrong key, or the stored ciphertext is corrupted/tampered).
+   * error — see the module doc. Throws if `id` doesn't exist, was revoked
+   * (its token is gone), or decryption fails (wrong key, or the stored ciphertext is corrupted/tampered).
    */
   getToken(id: string): Promise<string>
 
@@ -166,13 +166,14 @@ export interface VercelConnectionStore {
   recordVerification(id: string): Promise<void>
 
   /**
-   * Stamp `revoked_at = now()` on `id`, freeing migration 030's partial
-   * unique index to accept a new active connection. Idempotent: revoking an
+   * Stamp `revoked_at = now()` on `id` and erase its stored token, freeing
+   * migration 030's partial unique index to accept a new active connection.
+   * The row stays, as the record of who connected which team. Idempotent: revoking an
    * already-revoked connection is a no-op (its `revoked_at` is left as
-   * originally recorded, not bumped to `now()` again). Throws if `id`
-   * doesn't exist.
+   * originally recorded, not bumped to `now()` again). Resolves to whether
+   * this call is the one that revoked it. Throws if `id` doesn't exist.
    */
-  revoke(id: string): Promise<void>
+  revoke(id: string, tx?: Queryable): Promise<boolean>
 }
 
 /**
@@ -189,10 +190,10 @@ export interface VercelConnectionStore {
  */
 export function createVercelConnectionStore(db: Db, encryptionKey: Buffer): VercelConnectionStore {
   return {
-    async connect(input) {
+    async connect(input, tx) {
       const tokenCiphertext = encrypt(input.token, encryptionKey)
       try {
-        const rows = await db.query<VercelConnectionRow>(
+        const rows = await (tx ?? db).query<VercelConnectionRow>(
           `INSERT INTO vercel_connections (team_id, token_ciphertext, token_fingerprint, connected_by_agent_id)
            VALUES ($1, $2, $3, $4)
            RETURNING ${CONNECTION_COLUMNS}`,
@@ -219,8 +220,8 @@ export function createVercelConnectionStore(db: Db, encryptionKey: Buffer): Verc
       return row === undefined ? null : toConnectionRecord(row)
     },
 
-    async getActive() {
-      const rows = await db.query<VercelConnectionRow>(
+    async getActive(tx) {
+      const rows = await (tx ?? db).query<VercelConnectionRow>(
         `SELECT ${CONNECTION_COLUMNS} FROM vercel_connections WHERE revoked_at IS NULL`,
       )
       const row = rows[0]
@@ -229,12 +230,12 @@ export function createVercelConnectionStore(db: Db, encryptionKey: Buffer): Verc
 
     async getToken(id) {
       const rows = await db.query<{ token_ciphertext: Uint8Array }>(
-        'SELECT token_ciphertext FROM vercel_connections WHERE id = $1',
+        'SELECT token_ciphertext FROM vercel_connections WHERE id = $1 AND revoked_at IS NULL',
         [id],
       )
       const row = rows[0]
       if (row === undefined) {
-        throw new Error(`vercel-connection: no connection with id ${id}`)
+        throw new Error(`vercel-connection: no active connection with id ${id}`)
       }
       // Never include id-adjacent secret material in a thrown message —
       // token-crypto.ts's own decrypt() already keeps ciphertext/key out of
@@ -252,9 +253,9 @@ export function createVercelConnectionStore(db: Db, encryptionKey: Buffer): Verc
       }
     },
 
-    async revoke(id) {
-      const rows = await db.query<{ id: string }>(
-        `UPDATE vercel_connections SET revoked_at = now()
+    async revoke(id, tx) {
+      const rows = await (tx ?? db).query<{ id: string }>(
+        `UPDATE vercel_connections SET revoked_at = now(), token_ciphertext = ''::bytea
          WHERE id = $1 AND revoked_at IS NULL
          RETURNING id`,
         [id],
@@ -263,7 +264,7 @@ export function createVercelConnectionStore(db: Db, encryptionKey: Buffer): Verc
         // Distinguish "already revoked" (a legitimate idempotent no-op)
         // from "doesn't exist" (a caller bug) so the latter isn't silently
         // swallowed.
-        const existing = await db.query<{ id: string }>(
+        const existing = await (tx ?? db).query<{ id: string }>(
           'SELECT id FROM vercel_connections WHERE id = $1',
           [id],
         )
@@ -271,6 +272,7 @@ export function createVercelConnectionStore(db: Db, encryptionKey: Buffer): Verc
           throw new Error(`vercel-connection: no connection with id ${id}`)
         }
       }
+      return rows.length > 0
     },
   }
 }

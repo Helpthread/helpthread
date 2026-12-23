@@ -309,6 +309,34 @@ describe('loadConfig — HELPTHREAD_SETUP_SECRET (issue #227, optional)', () => 
   })
 })
 
+describe('loadConfig — module encryption keys (optional, both or neither)', () => {
+  const key = (byte: number) => Buffer.alloc(32, byte).toString('base64')
+  const load = (vercel: string, license: string) =>
+    loadConfig({
+      ...validEnv(),
+      HELPTHREAD_VERCEL_TOKEN_ENC_KEY: vercel,
+      HELPTHREAD_MODULE_LICENSE_ENC_KEY: license,
+    })
+
+  it('is absent when neither is set, and decoded when both are', () => {
+    expect(load('', ' ').modules).toBeUndefined()
+    expect(load(key(201), key(202)).modules).toEqual({
+      vercelTokenKey: Buffer.alloc(32, 201),
+      licenseKey: Buffer.alloc(32, 202),
+    })
+  })
+
+  it('refuses one without the other, a malformed key, and any reused key', () => {
+    expect(() => load(key(201), '')).toThrow(/HELPTHREAD_MODULE_LICENSE_ENC_KEY/)
+    expect(() => load('', key(202))).toThrow(/HELPTHREAD_VERCEL_TOKEN_ENC_KEY/)
+    expect(() => load(key(201), 'c2hvcnQ=')).toThrow(/HELPTHREAD_MODULE_LICENSE_ENC_KEY must be/)
+    expect(() => load(key(201), key(201))).toThrow(/must differ/)
+    const mailboxKey = validEnv().HELPTHREAD_TOKEN_ENC_KEY as string
+    expect(() => load(mailboxKey, key(202))).toThrow(/must differ/)
+    expect(() => load(key(201), mailboxKey)).toThrow(/must differ/)
+  })
+})
+
 describe('loadConfig — Vercel⇄Supabase Marketplace integration fallbacks (issue #151/#153)', () => {
   it('falls back to POSTGRES_URL when DATABASE_URL is unset', () => {
     const env = validEnv()

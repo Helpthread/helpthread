@@ -103,6 +103,14 @@ import {
   handleImapConnect,
   type ImapConnectDeps,
 } from './imap-connect.js'
+import {
+  handleDeleteModuleHosting,
+  handleDeleteModuleLicense,
+  handleGetModuleSetup,
+  handlePutModuleHosting,
+  handlePutModuleLicense,
+  type ModulesApiDeps,
+} from './modules.js'
 import type { ApiError } from './responses.js'
 import { apiError } from './responses.js'
 import {
@@ -335,6 +343,13 @@ export interface InboxApiDeps {
    * `POST`/`GET`/`PATCH`/`DELETE`/`.../test` surface this wires up.
    */
   webhooks: WebhooksApiDeps
+  /**
+   * Module setup (docs/modules/hosting-and-license.md): ABSENT BY DEFAULT, for
+   * a deployment without the two module encryption keys or without step-up.
+   * When absent, `GET /api/v1/modules/setup` answers `available: false` and
+   * the other module routes 404.
+   */
+  modules?: ModulesApiDeps
   /**
    * Saved replies & macros (HT-76; specs/api/agent-inbox-v1.md's
    * saved-replies amendment) — REQUIRED, like `agents`/`webhooks`: this is
@@ -956,6 +971,50 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
             await resolveActingAgent(request, deps.agents.store),
             deps.webhooks,
           )
+
+        // --- Module setup (docs/modules/hosting-and-license.md) -------------
+
+        case 'modules-setup':
+          return await handleGetModuleSetup(
+            await resolveActingAgent(request, deps.agents.store),
+            deps.modules,
+          )
+
+        case 'modules-hosting-put':
+          return deps.modules !== undefined
+            ? await handlePutModuleHosting(
+                await resolveActingAgent(request, deps.agents.store),
+                request,
+                deps.modules,
+              )
+            : apiError(404, 'not_found', 'No such route.')
+
+        case 'modules-hosting-delete':
+          return deps.modules !== undefined
+            ? await handleDeleteModuleHosting(
+                await resolveActingAgent(request, deps.agents.store),
+                request,
+                deps.modules,
+              )
+            : apiError(404, 'not_found', 'No such route.')
+
+        case 'modules-license-put':
+          return deps.modules !== undefined
+            ? await handlePutModuleLicense(
+                await resolveActingAgent(request, deps.agents.store),
+                request,
+                deps.modules,
+              )
+            : apiError(404, 'not_found', 'No such route.')
+
+        case 'modules-license-delete':
+          return deps.modules !== undefined
+            ? await handleDeleteModuleLicense(
+                await resolveActingAgent(request, deps.agents.store),
+                request,
+                deps.modules,
+              )
+            : apiError(404, 'not_found', 'No such route.')
 
         // --- Assistants (HT-70; specs/modules/substrate-v1.md §3) ----------
 

@@ -79,6 +79,7 @@ import { type IngestDeps, ingestInboundMessage } from '../mail/ingest.js'
 import type { Keyring } from '../mail/reply-token.js'
 import { createSenderResolver } from '../mail/sender-resolver.js'
 import { runSnoozeWake } from '../mail/snooze-wake.js'
+import { checkVercelConnection } from '../modules/deploy/vercel-adapter.js'
 import {
   createGmailEmailSender,
   createGmailHistoryClient,
@@ -109,6 +110,8 @@ import {
   createThreadAttachmentStore,
   createWebhookEndpointStore,
 } from '../store/index.js'
+import { createModuleLicenseStore } from '../store/module-license.js'
+import { createVercelConnectionStore } from '../store/vercel-connection.js'
 import { createWebAuthnStore } from '../store/webauthn.js'
 import {
   createWebhookDeliveryHandler,
@@ -513,6 +516,19 @@ export async function buildApp(
       // genuinely ABSENT rather than present-with-undefined.
       ...(config.setupSecret !== undefined ? { setupSecret: config.setupSecret } : {}),
     },
+    // Module setup — only with its own encryption keys AND step-up (which
+    // needs a UI origin): a Vercel token is too powerful to accept without it.
+    ...(config.modules !== undefined && webauthn !== undefined
+      ? {
+          modules: {
+            db,
+            connections: createVercelConnectionStore(db, config.modules.vercelTokenKey),
+            license: createModuleLicenseStore(db, config.modules.licenseKey),
+            stepUp: { store: webAuthnStore, keyring },
+            checkVercelConnection: (input) => checkVercelConnection({ ...input, fetchImpl: fetch }),
+          },
+        }
+      : {}),
     // Webhooks admin API (HT-69) — CORE, required like `agents` (spec §1:
     // the substrate is core, free forever). `queue` is the SAME
     // `PostgresQueue` instance every other enqueue in this root shares.

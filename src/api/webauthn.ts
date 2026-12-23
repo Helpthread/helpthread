@@ -127,8 +127,9 @@ async function mintAndStoreChallenge(
 async function mintAndStoreStepUpToken(
   deps: Pick<WebAuthnApiDeps, 'store' | 'keyring'>,
   agentId: string,
+  operation: string | null,
 ): Promise<string> {
-  const minted = mintStepUpToken(agentId, deps.keyring)
+  const minted = mintStepUpToken(agentId, deps.keyring, operation)
   await deps.store.mintStepUpToken({
     nonce: minted.nonce,
     agentId,
@@ -137,11 +138,19 @@ async function mintAndStoreStepUpToken(
   return minted.token
 }
 
-/** Re-validate (never re-consume — spec §5.2) a `stepUpToken` string against `agentId`. `null` on any failure (missing, malformed, expired, wrong-signature, or minted for a different Agent). */
+/** The optional `operation` on both step-up requests: which one change the token is for. Omitted means adding a passkey. `undefined` when it isn't a legal name. */
+function parseOperation(raw: unknown): string | null | undefined {
+  if (raw === undefined || raw === null) return null
+  return typeof raw === 'string' && /^[A-Za-z0-9.:@_+-]{1,200}$/.test(raw) ? raw : undefined
+}
+
+const INVALID_OPERATION = () => apiError(400, 'validation_failed', 'operation is not valid.')
+
+/** Re-validate (never re-consume — spec §5.2) a `stepUpToken` string against `agentId`. `null` on any failure (missing, malformed, expired, wrong-signature, minted for a different Agent, or minted for some other operation). */
 function checkStepUpToken(raw: unknown, agentId: string, keyring: Keyring): boolean {
   if (typeof raw !== 'string' || raw.length === 0) return false
   const verified = verifyStepUpToken(raw, keyring)
-  return verified !== null && verified.agentId === agentId
+  return verified !== null && verified.agentId === agentId && verified.operation === null
 }
 
 const MAX_CREDENTIAL_NAME_LENGTH = 200
@@ -230,6 +239,8 @@ export async function handleStepUpPassword(
   if (typeof password !== 'string') {
     return apiError(400, 'validation_failed', 'password is required.')
   }
+  const operation = parseOperation(body?.operation)
+  if (operation === undefined) return INVALID_OPERATION()
 
   const passwordProvider = deps.providers.find((candidate) => candidate.key === 'password')
   if (passwordProvider === undefined) return STEP_UP_REQUIRED()
@@ -241,7 +252,7 @@ export async function handleStepUpPassword(
   })
   if (verified === null || verified.agentId !== actingAgent.id) return STEP_UP_REQUIRED()
 
-  const stepUpToken = await mintAndStoreStepUpToken(deps, actingAgent.id)
+  const stepUpToken = await mintAndStoreStepUpToken(deps, actingAgent.id, operation)
   return json(200, { stepUpToken })
 }
 
@@ -286,6 +297,8 @@ export async function handleStepUpWebAuthnVerify(
   if (typeof challengeToken !== 'string' || typeof response !== 'object' || response === null) {
     return CEREMONY_FAILED()
   }
+  const operation = parseOperation(body?.operation)
+  if (operation === undefined) return INVALID_OPERATION()
 
   const result = await verifyAuthenticationCeremony(ceremonyDeps(deps), {
     ceremony: 'step-up',
@@ -295,7 +308,7 @@ export async function handleStepUpWebAuthnVerify(
   })
   if (!result.ok) return CEREMONY_FAILED()
 
-  const stepUpToken = await mintAndStoreStepUpToken(deps, actingAgent.id)
+  const stepUpToken = await mintAndStoreStepUpToken(deps, actingAgent.id, operation)
   return json(200, { stepUpToken })
 }
 
@@ -315,7 +328,11 @@ export async function handleRegistrationOptions(
 
   if (typeof stepUpTokenRaw !== 'string' || stepUpTokenRaw.length === 0) return STEP_UP_REQUIRED()
   const verifiedStepUp = verifyStepUpToken(stepUpTokenRaw, deps.keyring)
-  if (verifiedStepUp === null || verifiedStepUp.agentId !== actingAgent.id)
+  if (
+    verifiedStepUp === null ||
+    verifiedStepUp.agentId !== actingAgent.id ||
+    verifiedStepUp.operation !== null
+  )
     return STEP_UP_REQUIRED()
   const consumed = await deps.store.consumeStepUpToken(verifiedStepUp.nonce)
   if (!consumed) return STEP_UP_REQUIRED()

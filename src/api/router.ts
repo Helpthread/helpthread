@@ -311,6 +311,28 @@ const WEBHOOK_TEST: RouteDef = {
   methods: ['POST'],
 }
 
+// --- Module setup (docs/modules/hosting-and-license.md) ---------------------
+//
+// Admin-only, acting-Agent header REQUIRED; every change is step-up-gated.
+
+/** `/api/v1/modules/setup` — what is connected, as fingerprints, GET only. */
+const MODULES_SETUP: RouteDef = {
+  pattern: /^\/api\/v1\/modules\/setup$/,
+  methods: ['GET'],
+}
+
+/** `/api/v1/modules/hosting` — connect or replace (PUT), or forget (DELETE), the Vercel connection. */
+const MODULES_HOSTING: RouteDef = {
+  pattern: /^\/api\/v1\/modules\/hosting$/,
+  methods: ['PUT', 'DELETE'],
+}
+
+/** `/api/v1/modules/license` — set or replace (PUT), or forget (DELETE), the marketplace license key. */
+const MODULES_LICENSE: RouteDef = {
+  pattern: /^\/api\/v1\/modules\/license$/,
+  methods: ['PUT', 'DELETE'],
+}
+
 // --- Assistants (HT-70; specs/modules/substrate-v1.md §3) -------------------
 //
 // Admin-only, acting-Agent header REQUIRED (same conventions as /agents) —
@@ -402,6 +424,9 @@ const ROUTES: readonly RouteDef[] = [
   WEBHOOKS_LIST,
   WEBHOOK_TEST,
   WEBHOOK_ITEM,
+  MODULES_SETUP,
+  MODULES_HOSTING,
+  MODULES_LICENSE,
   ASSISTANTS_LIST,
   ASSISTANT_ROTATE_TOKEN,
   ASSISTANT_ITEM,
@@ -462,6 +487,11 @@ export type RouteMatch =
   | { kind: 'webhook-patch'; id: string }
   | { kind: 'webhook-delete'; id: string }
   | { kind: 'webhook-test'; id: string }
+  | { kind: 'modules-setup' }
+  | { kind: 'modules-hosting-put' }
+  | { kind: 'modules-hosting-delete' }
+  | { kind: 'modules-license-put' }
+  | { kind: 'modules-license-delete' }
   | { kind: 'assistants-list' }
   | { kind: 'assistants-create' }
   | { kind: 'assistant-patch'; id: string }
@@ -643,6 +673,15 @@ export function matchRoute(method: string, pathname: string): RouteMatch {
     }
     if (route === WEBHOOKS_LIST) {
       return method === 'GET' ? { kind: 'webhooks-list' } : { kind: 'webhooks-create' }
+    }
+    if (route === MODULES_SETUP) {
+      return { kind: 'modules-setup' }
+    }
+    if (route === MODULES_HOSTING) {
+      return method === 'PUT' ? { kind: 'modules-hosting-put' } : { kind: 'modules-hosting-delete' }
+    }
+    if (route === MODULES_LICENSE) {
+      return method === 'PUT' ? { kind: 'modules-license-put' } : { kind: 'modules-license-delete' }
     }
     if (route === ASSISTANTS_LIST) {
       return method === 'GET' ? { kind: 'assistants-list' } : { kind: 'assistants-create' }

@@ -51,7 +51,7 @@ service-token model.
 | Caller | Credential | Used for |
 |---|---|---|
 | **Operator / admin tooling** | `Authorization: Bearer <HELPTHREAD_API_TOKEN>` (the deployment's one service token) **plus** `X-Helpthread-Agent-Id: <admin Agent's uuid>` | Registering webhooks, creating/rotating Assistants, approving or discarding drafts — anything an admin Agent does from a script instead of the UI. |
-| **A module, at runtime** | `Authorization: Bearer ht_asst_<id>_<secret>` (the Assistant's own token) | Reading conversations, posting drafts, posting notes — nothing else (see [assistants-and-drafts.md](./assistants-and-drafts.md)'s fixed capability set). |
+| **A module, at runtime** | `Authorization: Bearer ht_asst_<id>_<secret>` (the Assistant's own token) | Reading conversations, posting drafts, posting notes, and changing tags and status if an admin allows it (see [assistants-and-drafts.md](./assistants-and-drafts.md)). |
 | **A module's webhook receiver** | No inbound credential — instead it *verifies* the `X-Helpthread-Signature` header on every delivery it receives (see [webhooks.md](./webhooks.md)). | Confirming a delivery genuinely came from your Helpthread deployment. |
 
 Every non-2xx response from this API, on every route, uses the same JSON
@@ -91,3 +91,5 @@ Each of these waits for a real module that needs it.
 - **[packaging.md](./packaging.md)** — what a release archive must contain, the
   settings Helpthread fills in, and the challenge a module answers before it is
   activated.
+- **[hosting-and-license.md](./hosting-and-license.md)** — connecting the Vercel
+  team and marketplace license key that Helpthread installs modules with.
