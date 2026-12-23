@@ -27,6 +27,7 @@ import {
   isStillAdmin,
   type ModulesApiDeps,
   STEP_UP_REQUIRED,
+  takeHostingTurn,
   UNAUTHORIZED,
 } from './modules.js'
 import { apiError, json } from './responses.js'
@@ -310,14 +311,11 @@ export async function handleInstallModule(
   try {
     install = await deps.db.transaction(async (tx) => {
       // Fetching the release can take a while. The admin may have lost the role
-      // meanwhile, or the hosting connection may have been replaced. Locking the
-      // connection also makes a change of hosting wait, and then see this install.
+      // meanwhile, or the hosting connection may have been replaced.
       if (!(await isStillAdmin(tx, auth.agent.id))) return ADMIN_REQUIRED()
-      const connected = await tx.query(
-        'SELECT 1 FROM vercel_connections WHERE id = $1 AND revoked_at IS NULL FOR SHARE',
-        [connection.id],
-      )
-      if (connected.length === 0) return HOSTING_REQUIRED()
+      await takeHostingTurn(tx)
+      const current = await deps.connections.getActive(tx)
+      if (current?.id !== connection.id) return HOSTING_REQUIRED()
       const created = await store.create(
         {
           // One confirmation starts one install.

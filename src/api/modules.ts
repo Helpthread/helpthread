@@ -194,14 +194,20 @@ async function refuseWhileInstalling(
 }
 
 /**
- * The current connection, locked so no install can start on it before `tx`
- * ends, or the refusal if one already has.
+ * Changes of hosting and new installs take turns: whoever holds this until its
+ * `tx` ends sees everything the one before it did. Locking the connection's row
+ * wouldn't do, because replacing the connection makes a new row.
  */
+export async function takeHostingTurn(tx: Queryable): Promise<void> {
+  await tx.query("SELECT pg_advisory_xact_lock(hashtext('helpthread:module-hosting'))")
+}
+
+/** The current connection, which no install can start on before `tx` ends, or the refusal if one already has. */
 async function lockConnection(
   tx: Queryable,
   deps: ModulesApiDeps,
 ): Promise<VercelConnectionRecord | null | Response> {
-  await tx.query('SELECT 1 FROM vercel_connections WHERE revoked_at IS NULL FOR UPDATE')
+  await takeHostingTurn(tx)
   return (await refuseWhileInstalling(deps, tx)) ?? deps.connections.getActive(tx)
 }
 
