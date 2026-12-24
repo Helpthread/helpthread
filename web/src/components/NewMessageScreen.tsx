@@ -183,7 +183,9 @@ export function NewMessageScreen({
 
   useEffect(() => {
     const saved = readSaved(storageKey)
-    keyRef.current = saved?.key ?? crypto.randomUUID()
+    // Only a message that was already sent keeps its key. The same draft can be
+    // open in two tabs, and the second to send would get the first one's answer.
+    keyRef.current = saved?.attempt ? saved.key : crypto.randomUUID()
     if (saved !== null) {
       setTo(saved.to)
       setSubject(saved.subject)
@@ -277,7 +279,8 @@ export function NewMessageScreen({
         )
         return
       }
-      writeSaved(storageKey, null)
+      // Another tab may have saved its own message since.
+      if (readSaved(storageKey)?.key === keyRef.current) writeSaved(storageKey, null)
       showToast(
         result.delivery === 'sent'
           ? { title: forward === null ? 'Message sent' : 'Conversation forwarded' }
@@ -413,8 +416,8 @@ export function NewMessageScreen({
         {forward !== null && (
           <p style={{ margin: '10px 0 0', fontSize: 12.5, color: 'var(--ht-ink-muted)' }}>
             The customer&apos;s messages and the replies sent to them are added below yours.
-            Internal notes, drafts, attachments and mail from anyone else aren&apos;t included.
-            Answers come back as a new conversation, which the customer can&apos;t see.
+            Internal notes, drafts, attachments and incoming mail from anyone else aren&apos;t
+            included. Answers come back as a new conversation, which the customer can&apos;t see.
           </p>
         )}
 
