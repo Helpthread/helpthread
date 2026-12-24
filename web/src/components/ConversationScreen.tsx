@@ -34,16 +34,26 @@ import {
   putTagsAction,
   sendReplyAction,
   setStatusAction,
+  snoozeAction,
 } from '../lib/actions'
 import type { Agent, ConversationDetail, ConversationStatus, ThreadView } from '../lib/api-types'
 import { clearDraft, getDraft, writeDraft } from '../lib/drafts'
-import { humanFileSize, messageTime, nameFromEmail, relativeTime, shortDate } from '../lib/format'
+import {
+  humanFileSize,
+  messageTime,
+  nameFromEmail,
+  relativeTime,
+  shortDate,
+  wakeTime,
+} from '../lib/format'
 import { useStarred } from '../lib/starred'
 import { Avatar } from './ds/core/Avatar'
 import { Button } from './ds/core/Button'
 import { DropdownMenu } from './ds/core/DropdownMenu'
 import { IconButton } from './ds/core/IconButton'
 import { MenuItem } from './ds/core/MenuItem'
+import { SnoozePicker } from './ds/core/SnoozePicker'
+import { SplitButton } from './ds/core/SplitButton'
 import { StatusPill } from './ds/core/StatusPill'
 import { TagChip } from './ds/core/TagChip'
 import { TextInput } from './ds/core/TextInput'
@@ -248,6 +258,25 @@ function TagIcon() {
     >
       <path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z" />
       <circle cx="7" cy="7" r="1" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+function ClockIcon() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9" />
+      <polyline points="12 7 12 12 15.5 14" />
     </svg>
   )
 }
@@ -667,8 +696,14 @@ export function ConversationScreen({
   // One key per logical send (spec §4a) — rotated on success, and on a
   // validation failure (the original attempt never reached the send path).
   const idempotencyKey = useRef<string>(crypto.randomUUID())
+  // What the first attempt under the current key asked for, or `null` if none
+  // was made. A retry replays that attempt, and a replay ignores
+  // `thenSetStatus`, so "Send and close" on a retry has to close the
+  // conversation itself.
+  const firstAttempt = useRef<{ close: boolean } | null>(null)
 
   const [status, setLocalStatus] = useState<ConversationStatus>(conversation.status)
+  const [snoozedUntil, setSnoozedUntil] = useState<string | null>(conversation.snoozedUntil)
   const [tags, setTags] = useState<string[]>(conversation.tags)
   const [assigneeAgentId, setAssigneeAgentId] = useState<string | null>(
     conversation.assigneeAgentId,
@@ -679,12 +714,13 @@ export function ConversationScreen({
   const [assigneeMenuOpen, setAssigneeMenuOpen] = useState(false)
   const [statusMenuOpen, setStatusMenuOpen] = useState(false)
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
+  const [snoozeMenuOpen, setSnoozeMenuOpen] = useState(false)
   const [following, setFollowing] = useState(false)
   const [previousConversationsOpen, setPreviousConversationsOpen] = useState(true)
 
   const [deleteArmed, setDeleteArmed] = useState(false)
   const deleteDisarmTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // Guards changeStatus against concurrent status changes: while one request
+  // Guards changeStatus and snooze against concurrent status changes: while one request
   // is in flight, a second click is a no-op rather than racing it — so
   // `previous` (captured per-call for rollback) is always a value the server
   // actually confirmed, never another in-flight call's unconfirmed optimism.
@@ -715,6 +751,7 @@ export function ConversationScreen({
     setSendFailed(false)
     setAssigneeAgentId(conversation.assigneeAgentId)
     idempotencyKey.current = crypto.randomUUID()
+    firstAttempt.current = null
     setComposerGeneration((generation) => generation + 1)
     if (existingDraft.length > 0) {
       setComposerMode('reply')
@@ -802,7 +839,11 @@ export function ConversationScreen({
     setSendFailed(false)
   }
 
-  function sendReply(): void {
+  // `thenClose` is what the engine is asked for; `close` is what the Agent
+  // chose just now. They differ only for "Retry send", which repeats the first
+  // attempt: the engine closes the conversation if that attempt was never
+  // saved, and otherwise leaves its current status alone.
+  function sendReply(close = false, thenClose = close): void {
     const el = replyBodyRef.current
     const text = el !== null ? normalizedInnerText(el) : ''
     if (text.trim().length < 1) {
@@ -817,8 +858,16 @@ export function ConversationScreen({
     setSendFailed(false)
     const html = el !== null && hasRichFormatting(el) ? el.innerHTML : undefined
     const wasClosedOrSpam = status === 'closed' || status === 'spam'
+    const isRetry = firstAttempt.current !== null
+    firstAttempt.current ??= { close }
     startTransition(async () => {
-      const result = await sendReplyAction(conversation.id, text, idempotencyKey.current, html)
+      const result = await sendReplyAction(
+        conversation.id,
+        text,
+        idempotencyKey.current,
+        html,
+        thenClose ? 'closed' : undefined,
+      )
       if (result.ok) {
         clearDraft(conversation.id)
         replyDraftTextRef.current = ''
@@ -826,8 +875,22 @@ export function ConversationScreen({
         if (el !== null) el.innerHTML = ''
         setReplyTextLength(0)
         idempotencyKey.current = crypto.randomUUID()
+        firstAttempt.current = null
         setComposerOpen(false)
-        if (wasClosedOrSpam) {
+        const closed =
+          close &&
+          (!isRetry ||
+            (await setStatusAction(conversation.id, 'closed').catch(() => null))?.ok === true)
+        if (closed) {
+          setLocalStatus('closed')
+          setSnoozedUntil(null)
+          showToast({ title: 'Reply sent and conversation closed' })
+        } else if (close) {
+          showToast({
+            title: "Reply sent, but the conversation couldn't be closed",
+            detail: 'Close it from the status menu.',
+          })
+        } else if (wasClosedOrSpam && !isRetry) {
           setLocalStatus('active')
           showToast({
             title: 'Reply sent — conversation reopened',
@@ -842,7 +905,10 @@ export function ConversationScreen({
       // Honest failure copy per the design system's content rules; the
       // draft is preserved in every outcome.
       if (result.code === 'send_failed') {
+        // The reply and its status change were saved before delivery was
+        // tried, so show what the engine now has.
         setSendFailed(true)
+        router.refresh()
         return
       }
       if (result.code === 'retry_in_progress') {
@@ -853,6 +919,7 @@ export function ConversationScreen({
         // The original attempt never reached the send path — a replay key
         // has nothing to safely replay, so mint a fresh one.
         idempotencyKey.current = crypto.randomUUID()
+        firstAttempt.current = null
       }
       setComposerError(result.message ?? 'Something went wrong. The draft is preserved.')
     })
@@ -917,12 +984,14 @@ export function ConversationScreen({
         assigneeMenuOpen ||
         statusMenuOpen ||
         moreMenuOpen ||
+        snoozeMenuOpen ||
         openMessageMenuId !== null
       ) {
         setTagsMenuOpen(false)
         setAssigneeMenuOpen(false)
         setStatusMenuOpen(false)
         setMoreMenuOpen(false)
+        setSnoozeMenuOpen(false)
         setOpenMessageMenuId(null)
         return
       }
@@ -967,6 +1036,38 @@ export function ConversationScreen({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
+  // The engine can change these on its own (a snooze ends, or the customer
+  // writes back), so follow whatever each server refresh reports.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: updatedAt is a trigger, so a refresh also corrects a local value the engine never had
+  useEffect(() => {
+    setLocalStatus(conversation.status)
+    setSnoozedUntil(conversation.snoozedUntil)
+  }, [conversation.status, conversation.snoozedUntil, conversation.updatedAt])
+
+  async function snooze(when: Date): Promise<void> {
+    if (statusChangeInFlight.current) return
+    if (Number.isNaN(when.getTime())) {
+      showToast({ title: 'Pick a time first' })
+      return
+    }
+    if (when.getTime() <= Date.now()) {
+      showToast({ title: 'That time has passed', detail: 'Pick a later time.' })
+      return
+    }
+    setSnoozeMenuOpen(false)
+    const until = when.toISOString()
+    statusChangeInFlight.current = true
+    const result = await snoozeAction(conversation.id, until).catch(() => null)
+    statusChangeInFlight.current = false
+    if (!result?.ok) {
+      showToast({ title: "Couldn't snooze the conversation", detail: 'Please try again.' })
+      return
+    }
+    setLocalStatus('pending')
+    setSnoozedUntil(until)
+    showToast({ title: `Snoozed until ${wakeTime(until)}` })
+  }
+
   // Optimistic like tags/assignee below: flip the pill immediately, close the
   // menu, and only crawl back to the previous value if the server rejects
   // it — never leave the Agent staring at a status that silently reverted
@@ -984,6 +1085,8 @@ export function ConversationScreen({
         showToast({ title: "Couldn't update the conversation", detail: 'Please try again.' })
         return
       }
+      // Any manual status, plain pending included, ends a snooze.
+      setSnoozedUntil(null)
       showToast({ title: `Marked ${next}` })
     } catch {
       // The server-action POST itself never completed (offline, unreachable,
@@ -1199,6 +1302,35 @@ export function ConversationScreen({
 
           <div style={{ position: 'relative' }}>
             <IconButton
+              title="Snooze"
+              active={snoozeMenuOpen}
+              onClick={() => setSnoozeMenuOpen((open) => !open)}
+            >
+              <ClockIcon />
+            </IconButton>
+            {snoozeMenuOpen && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Close snooze menu"
+                  onClick={() => setSnoozeMenuOpen(false)}
+                  style={{
+                    position: 'fixed',
+                    inset: 0,
+                    zIndex: 39,
+                    border: 'none',
+                    background: 'none',
+                  }}
+                />
+                <div style={{ position: 'absolute', left: 0, top: 36, zIndex: 40 }}>
+                  <SnoozePicker onSnooze={(when) => void snooze(when)} />
+                </div>
+              </>
+            )}
+          </div>
+
+          <div style={{ position: 'relative' }}>
+            <IconButton
               title="More"
               active={moreMenuOpen}
               onClick={() => setMoreMenuOpen((open) => !open)}
@@ -1383,6 +1515,11 @@ export function ConversationScreen({
         >
           <span style={{ fontSize: 19, fontWeight: 700 }}>{conversation.subject}</span>
           <StatusPill status={status} />
+          {snoozedUntil !== null && (
+            <span suppressHydrationWarning style={{ fontSize: 12.5, color: 'var(--ht-ink-muted)' }}>
+              Snoozed until {wakeTime(snoozedUntil)}
+            </span>
+          )}
         </div>
 
         {composerOpen && (
@@ -1443,7 +1580,11 @@ export function ConversationScreen({
                   Nothing reached the customer. The draft is preserved.
                 </div>
                 <div style={{ marginTop: 8 }}>
-                  <Button variant="outline" disabled={isPending} onClick={sendReply}>
+                  <Button
+                    variant="outline"
+                    disabled={isPending}
+                    onClick={() => sendReply(false, firstAttempt.current?.close)}
+                  >
                     {isPending ? 'Sending…' : 'Retry send'}
                   </Button>
                 </div>
@@ -1584,23 +1725,25 @@ export function ConversationScreen({
               </span>
               <span style={{ flex: 1 }} />
               <span style={{ fontSize: 11, color: 'var(--ht-ink-dim)' }}>⌘/Ctrl + ↵ to send</span>
-              <Button
-                variant="primary"
-                disabled={
-                  isPending ||
-                  (composerMode === 'reply' ? replyTextLength : noteDraft.length) === 0 ||
-                  (composerMode === 'reply' ? replyTextLength : noteDraft.length) > MAX_REPLY_LENGTH
-                }
-                onClick={sendActive}
-              >
-                {composerMode === 'reply'
-                  ? isPending
-                    ? 'Sending…'
-                    : 'Send reply'
-                  : isPending
-                    ? 'Adding…'
-                    : 'Add note'}
-              </Button>
+              {composerMode === 'reply' ? (
+                <SplitButton
+                  label="Send reply"
+                  options={[{ label: 'Send and close' }]}
+                  loading={isPending}
+                  disabled={replyTextLength === 0 || replyTextLength > MAX_REPLY_LENGTH}
+                  onAction={(action) => sendReply(action.primary !== true)}
+                />
+              ) : (
+                <Button
+                  variant="primary"
+                  disabled={
+                    isPending || noteDraft.length === 0 || noteDraft.length > MAX_REPLY_LENGTH
+                  }
+                  onClick={sendActive}
+                >
+                  {isPending ? 'Adding…' : 'Add note'}
+                </Button>
+              )}
             </div>
           </div>
         )}

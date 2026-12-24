@@ -300,18 +300,28 @@ export function getConversation(id: string): Promise<ConversationDetail> {
  */
 export function postReply(
   id: string,
-  input: { text: string; html?: string },
+  input: { text: string; html?: string; thenSetStatus?: 'closed' },
   idempotencyKey: string,
 ): Promise<ThreadView> {
   return request(`/api/v1/conversations/${segment(id)}/replies`, {
     method: 'POST',
     body: input,
     headers: { 'Idempotency-Key': idempotencyKey },
+    actingAgent: true,
   })
 }
 
 export function setStatus(id: string, status: ConversationStatus): Promise<ConversationSummary> {
   return request(`/api/v1/conversations/${segment(id)}`, { method: 'PATCH', body: { status } })
+}
+
+/** Park a conversation as pending until `snoozedUntil` (ISO-8601), when the engine reopens it. */
+export function snoozeConversation(id: string, snoozedUntil: string): Promise<ConversationSummary> {
+  return request(`/api/v1/conversations/${segment(id)}`, {
+    method: 'PATCH',
+    body: { status: 'pending', snoozedUntil },
+    actingAgent: true,
+  })
 }
 
 export function postNote(id: string, text: string): Promise<ThreadView> {

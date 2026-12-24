@@ -19,6 +19,8 @@ export interface ConversationSummary {
   tags: string[]
   /** HT-54 breaking change (spec §3.3, §10): a real Agent id, or `null` (unassigned) — was `'me' | null`. */
   assigneeAgentId: string | null
+  /** When a snoozed conversation comes back; `null` unless `status` is `pending` with a timer. */
+  snoozedUntil: string | null
   createdAt: string
   updatedAt: string
 }
