@@ -1,7 +1,14 @@
 import { notFound, redirect } from 'next/navigation'
 import { InboxSettingsShell } from '../../../../../components/InboxSettingsShell'
 import { MailboxConnectionSection } from '../../../../../components/MailboxConnectionSection'
-import { ApiError, getMailboxImapConfig, getMe, listMailboxes } from '../../../../../lib/api'
+import { SavedRepliesSection } from '../../../../../components/SavedRepliesSection'
+import {
+  ApiError,
+  getMailboxImapConfig,
+  getMe,
+  listMailboxes,
+  listSavedReplies,
+} from '../../../../../lib/api'
 import { resolveInboxSettingsSections } from '../../../../../lib/inbox-settings-sections'
 
 /**
@@ -16,8 +23,7 @@ import { resolveInboxSettingsSections } from '../../../../../lib/inbox-settings-
  * SAME registry `InboxSettingsShell`'s nav and the folder rail's gear menu
  * render from (admin-ia.md §3 Rule 2's injection point). An unknown section
  * 404s; a known-but-`planned` section renders an honest "Not yet available"
- * card inside the shell (never a crash, never faked content) — only
- * `connection` has real content this pass.
+ * card inside the shell (never a crash, never faked content).
  */
 export default async function MailboxSettingsPage({
   params,
@@ -39,6 +45,12 @@ export default async function MailboxSettingsPage({
     <InboxSettingsShell mailbox={mailbox} mailboxes={mailboxes} activeSection={section}>
       {sectionDef.status === 'planned' ? (
         <PlannedSection label={sectionDef.label} />
+      ) : section === 'saved-replies' ? (
+        <SavedRepliesSection
+          key={mailbox.id}
+          mailboxId={mailbox.id}
+          savedReplies={await listSavedReplies(mailbox.id)}
+        />
       ) : (
         <ConnectionSection mailboxId={mailbox.id} address={mailbox.address} />
       )}
@@ -65,7 +77,7 @@ function PlannedSection({ label }: { label: string }) {
 
 /**
  * Fetches the read-only IMAP/SMTP config for the `connection` section only
- * (the one `available` entry) — kept as its own small server component so
+ * — kept as its own small server component so
  * `getMailboxImapConfig`'s 404 (no config on file) is caught HERE, not
  * treated as the whole page missing.
  */

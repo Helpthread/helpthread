@@ -50,6 +50,7 @@ import type {
   ImapConnectionInput,
   ImapMailboxConfigView,
   MailboxSummary,
+  SavedReply,
   SelfAgent,
   ThreadView,
 } from './api-types'
@@ -316,6 +317,45 @@ export function setStatus(id: string, status: ConversationStatus): Promise<Conve
 
 export function postNote(id: string, text: string): Promise<ThreadView> {
   return request(`/api/v1/conversations/${segment(id)}/notes`, { method: 'POST', body: { text } })
+}
+
+/** Every saved reply for a mailbox, in display order. Any active Agent may read them. */
+export async function listSavedReplies(mailboxId: string): Promise<SavedReply[]> {
+  const { savedReplies } = await request<{ savedReplies: SavedReply[] }>(
+    `/api/v1/mailboxes/${segment(mailboxId)}/saved-replies`,
+    { actingAgent: true },
+  )
+  return savedReplies
+}
+
+export function createSavedReply(
+  mailboxId: string,
+  input: { name: string; bodyText: string },
+): Promise<SavedReply> {
+  return request(`/api/v1/mailboxes/${segment(mailboxId)}/saved-replies`, {
+    method: 'POST',
+    body: input,
+    actingAgent: true,
+  })
+}
+
+export function patchSavedReply(
+  mailboxId: string,
+  replyId: string,
+  input: { name?: string; bodyText?: string; bodyHtml?: null },
+): Promise<SavedReply> {
+  return request(`/api/v1/mailboxes/${segment(mailboxId)}/saved-replies/${segment(replyId)}`, {
+    method: 'PATCH',
+    body: input,
+    actingAgent: true,
+  })
+}
+
+export function deleteSavedReply(mailboxId: string, replyId: string): Promise<void> {
+  return request(`/api/v1/mailboxes/${segment(mailboxId)}/saved-replies/${segment(replyId)}`, {
+    method: 'DELETE',
+    actingAgent: true,
+  })
 }
 
 export function putTags(id: string, tags: string[]): Promise<ConversationSummary> {

@@ -1,9 +1,7 @@
 'use client'
 
 /**
- * The mailbox-scoped **Connection** section — the only `available` entry
- * in `resolveInboxSettingsSections` this pass (`../lib/inbox-settings-
- * sections.ts`). Read-only display of the mailbox's CURRENT IMAP/SMTP
+ * The mailbox-scoped **Connection** section. Read-only display of the mailbox's CURRENT IMAP/SMTP
  * config (`GET /api/v1/mailboxes/{id}/imap-config`, HT-101 Stage 2b —
  * never the credential; see that endpoint's doc), grouped **Fetching**
  * (IMAP)/**Sending** (SMTP) so it maps to the two transports, plus a
