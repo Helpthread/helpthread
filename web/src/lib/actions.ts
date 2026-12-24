@@ -28,6 +28,7 @@ import {
   type ConversationFolder,
   type ConversationStatus,
   type ConversationSummary,
+  createConversation,
   deleteConversation,
   listConversations,
   postNote,
@@ -36,6 +37,7 @@ import {
   putTags,
   setStatus,
 } from './api'
+import type { ThreadView } from './api-types'
 import { SESSION_COOKIE_NAME, verifySessionCookie } from './session'
 
 export interface ActionResult {
@@ -53,14 +55,16 @@ const UNAUTHORIZED_RESULT: ActionResult = {
 
 /**
  * Verifies the operator session cookie on THIS invocation — never trusts
- * that middleware already checked it (see the module comment above). Returns
- * `true` once the cookie is valid, `false` otherwise; callers short-circuit
- * on `false` before touching the API.
+ * that middleware already checked it (see the module comment above).
  */
-async function hasValidSession(): Promise<boolean> {
+async function currentSession() {
   const cookieStore = await cookies()
-  const session = await verifySessionCookie(cookieStore.get(SESSION_COOKIE_NAME)?.value)
-  return session !== null
+  return verifySessionCookie(cookieStore.get(SESSION_COOKIE_NAME)?.value)
+}
+
+/** `true` once the cookie is valid, `false` otherwise; callers short-circuit on `false` before touching the API. */
+async function hasValidSession(): Promise<boolean> {
+  return (await currentSession()) !== null
 }
 
 /**
@@ -82,6 +86,36 @@ export async function sendReplyAction(
     revalidatePath(`/conversations/${conversationId}`)
     revalidatePath('/inbox/[folder]', 'page')
     return { ok: true }
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { ok: false, code: error.code, message: error.message }
+    }
+    return { ok: false, code: 'network', message: 'Could not reach the server.' }
+  }
+}
+
+/** Start a conversation (spec §4j). `delivery` is `'failed'` when the provider refused the message, and `'pending'` when the outcome couldn't be saved. The conversation exists either way. `agentId` is who the page was opened as: another Agent may have signed in from a second tab since, and must not send this one's message. */
+export async function startConversationAction(
+  input: { mailboxId: string; to: string; subject: string; text: string; html?: string },
+  idempotencyKey: string,
+  agentId: string,
+): Promise<
+  | { ok: true; conversationId: string; delivery: ThreadView['deliveryStatus'] }
+  | { ok: false; code?: string; message?: string }
+> {
+  const session = await currentSession()
+  if (session === null) return { ...UNAUTHORIZED_RESULT, ok: false }
+  if (session.payload.sub !== agentId) {
+    return {
+      ok: false,
+      code: 'unauthorized',
+      message: 'Someone else has signed in on this browser. Sign in again to send this message.',
+    }
+  }
+  try {
+    const { conversationId, thread } = await createConversation(input, idempotencyKey)
+    revalidatePath('/inbox/[folder]', 'page')
+    return { ok: true, conversationId, delivery: thread.deliveryStatus }
   } catch (error) {
     if (error instanceof ApiError) {
       return { ok: false, code: error.code, message: error.message }

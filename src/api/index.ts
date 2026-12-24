@@ -103,6 +103,7 @@ import {
   handleImapConnect,
   type ImapConnectDeps,
 } from './imap-connect.js'
+import { handleCreateConversation } from './new-conversation.js'
 import type { ApiError } from './responses.js'
 import { apiError } from './responses.js'
 import {
@@ -599,6 +600,22 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
 
         case 'conversations-list':
           return await handleListConversations(request, { store: deps.store })
+
+        case 'conversation-create':
+          return await handleCreateConversation(
+            await resolveActingAgent(request, deps.agents.store),
+            request,
+            {
+              store: deps.store,
+              agentStore: deps.agents.store,
+              mailboxStore: deps.agents.mailboxStore,
+              senderResolver: deps.senderResolver,
+              keyring: deps.keyring,
+              mailDomain: deps.mailDomain,
+              ...(deps.openTracking !== undefined ? { openTracking: deps.openTracking } : {}),
+              ...(deps.selfEchoGuard !== undefined ? { selfEchoGuard: deps.selfEchoGuard } : {}),
+            },
+          )
 
         case 'conversation-item':
           return await handleGetConversation(route.id, {

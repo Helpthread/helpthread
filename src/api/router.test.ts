@@ -30,15 +30,12 @@ describe('matchRoute', () => {
   it('returns method-not-allowed for a wrong method on the list route, naming its supported methods', () => {
     expect(matchRoute('DELETE', '/api/v1/conversations')).toEqual({
       kind: 'method-not-allowed',
-      allow: ['GET'],
+      allow: ['GET', 'POST'],
     })
-    expect(matchRoute('POST', '/api/v1/conversations')).toEqual({
-      kind: 'method-not-allowed',
-      allow: ['GET'],
-    })
+    expect(matchRoute('POST', '/api/v1/conversations')).toEqual({ kind: 'conversation-create' })
     expect(matchRoute('PATCH', '/api/v1/conversations')).toEqual({
       kind: 'method-not-allowed',
-      allow: ['GET'],
+      allow: ['GET', 'POST'],
     })
   })
 

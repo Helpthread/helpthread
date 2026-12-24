@@ -617,11 +617,18 @@ export interface ConversationStore {
    * status-transition code path, not a second copy. `snoozed_until` is
    * always cleared to `NULL` by this path (this endpoint never accepts a
    * `snoozedUntil` — only `PATCH .../status`, §4b, does).
+   *
+   * ## `options.startConversation`
+   *
+   * Creates the conversation under `conversationId` first, in the same
+   * transaction, when no such row exists yet: how an Agent starts one
+   * (§4j). A row that is already there is left alone, so a retry with the
+   * same id and idempotency key lands on the message the first call stored.
    */
   appendThread(
     conversationId: string,
     thread: NewThread,
-    options?: { thenSetStatus?: ConversationStatus },
+    options?: { thenSetStatus?: ConversationStatus; startConversation?: ConversationStart },
   ): Promise<AppendResult>
 
   /**
@@ -1167,6 +1174,14 @@ export interface ListConversationsOptions {
   cursor?: ConversationListCursor
 }
 
+/** What {@link ConversationStore.appendThread} needs to create the conversation it appends to. */
+export interface ConversationStart {
+  subject: string
+  customerEmail: string
+  mailboxId: string
+  assigneeAgentId: string
+}
+
 /** Raw `conversations` row shape, before mapping to {@link StoredConversation}. */
 interface ConversationRow {
   id: string
@@ -1617,6 +1632,29 @@ export function createConversationStore(db: Db): ConversationStore {
 
     async appendThread(conversationId, thread, options) {
       return db.transaction(async (tx) => {
+        if (options?.startConversation !== undefined) {
+          const start = options.startConversation
+          const inserted = await tx.query<{ id: string }>(
+            `INSERT INTO conversations (id, subject, customer_email, mailbox_id, assignee_agent_id)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (id) DO NOTHING RETURNING id`,
+            [
+              conversationId,
+              start.subject,
+              start.customerEmail,
+              start.mailboxId,
+              start.assigneeAgentId,
+            ],
+          )
+          if (inserted.length > 0) {
+            await appendOutboxEventInTx(tx, {
+              type: 'conversation.created',
+              conversationId,
+              data: {},
+            })
+          }
+        }
+
         // HT-78 ("Send & Close"): only when a status transition was
         // actually requested does this pay for the extra locked read — the
         // overwhelmingly common caller (no options) is untouched. Read

@@ -352,6 +352,41 @@ function countResolvedThreads(threads: StoredThread[]): number {
   return threads.filter((thread) => !isUnresolvedOrDiscardedDraft(thread)).length
 }
 
+/** The caller's `Idempotency-Key` for a send, or the `400` to answer with. */
+export function readIdempotencyKey(request: Request): string | Response {
+  const rawIdempotencyKey = request.headers.get('Idempotency-Key')
+  const idempotencyKey = rawIdempotencyKey?.trim() ?? ''
+  if (idempotencyKey === '') {
+    return apiError(400, 'validation_failed', 'Idempotency-Key header is required.')
+  }
+  if (idempotencyKey.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
+    return apiError(
+      400,
+      'validation_failed',
+      `Idempotency-Key must be at most ${MAX_IDEMPOTENCY_KEY_LENGTH} characters.`,
+    )
+  }
+  // HT-70: a reply's idempotency key is stored RAW — unlike
+  // a draft's, which the engine itself prefixes (`ConversationStore.appendDraft`
+  // stores it as `` `draft:${key}` ``, src/store/conversations.ts). Without
+  // this check, a caller-supplied reply key literally spelled e.g. `draft:abc`
+  // would land in the SAME `(conversation_id, idempotency_key)` row a draft's
+  // engine-owned `draft:abc` key would use — the two sub-namespaces are
+  // disjoint only because BOTH halves hold: the engine never lets a draft key
+  // escape its `draft:` prefix, AND a reply key is refused if it tries to
+  // enter that prefix itself. Retro-prefixing reply keys instead was rejected
+  // (a stored-raw key in production would lose idempotency continuity for
+  // every reply already in flight).
+  if (idempotencyKey.startsWith('draft:')) {
+    return apiError(
+      400,
+      'validation_failed',
+      "Idempotency-Key must not start with the reserved prefix 'draft:'.",
+    )
+  }
+  return idempotencyKey
+}
+
 /**
  * Handle `POST /api/v1/conversations/{id}/replies` — the Agent replies to a
  * conversation (spec §4a). The client supplies `{ text, html?, thenSetStatus? }`
@@ -436,36 +471,8 @@ export async function handleReply(
     return apiError(404, 'not_found', 'No conversation with that id.')
   }
 
-  const rawIdempotencyKey = request.headers.get('Idempotency-Key')
-  const idempotencyKey = rawIdempotencyKey?.trim() ?? ''
-  if (idempotencyKey === '') {
-    return apiError(400, 'validation_failed', 'Idempotency-Key header is required.')
-  }
-  if (idempotencyKey.length > MAX_IDEMPOTENCY_KEY_LENGTH) {
-    return apiError(
-      400,
-      'validation_failed',
-      `Idempotency-Key must be at most ${MAX_IDEMPOTENCY_KEY_LENGTH} characters.`,
-    )
-  }
-  // HT-70: a reply's idempotency key is stored RAW — unlike
-  // a draft's, which the engine itself prefixes (`ConversationStore.appendDraft`
-  // stores it as `` `draft:${key}` ``, src/store/conversations.ts). Without
-  // this check, a caller-supplied reply key literally spelled e.g. `draft:abc`
-  // would land in the SAME `(conversation_id, idempotency_key)` row a draft's
-  // engine-owned `draft:abc` key would use — the two sub-namespaces are
-  // disjoint only because BOTH halves hold: the engine never lets a draft key
-  // escape its `draft:` prefix, AND a reply key is refused if it tries to
-  // enter that prefix itself. Retro-prefixing reply keys instead was rejected
-  // (a stored-raw key in production would lose idempotency continuity for
-  // every reply already in flight).
-  if (idempotencyKey.startsWith('draft:')) {
-    return apiError(
-      400,
-      'validation_failed',
-      "Idempotency-Key must not start with the reserved prefix 'draft:'.",
-    )
-  }
+  const idempotencyKey = readIdempotencyKey(request)
+  if (idempotencyKey instanceof Response) return idempotencyKey
 
   const parsedBody = await parseJsonBody(request)
   if (!parsedBody.ok) {
@@ -857,7 +864,7 @@ export async function handlePutAssignee(
  * this catches). Returns the parsed value (still unvalidated against any
  * particular shape — that's each handler's own body-shape parser's job).
  */
-async function parseJsonBody(
+export async function parseJsonBody(
   request: Request,
 ): Promise<{ ok: true; value: unknown } | { ok: false }> {
   try {
@@ -881,7 +888,7 @@ interface ReplyRequestBody {
  * present, must be a string; `thenSetStatus` (HT-78), if present, must be
  * `'closed'` or `'pending'`. Returns `null` on any violation — never throws.
  */
-function parseReplyBody(raw: unknown): ReplyRequestBody | null {
+export function parseReplyBody(raw: unknown): ReplyRequestBody | null {
   if (typeof raw !== 'object' || raw === null) return null
   const { text, html, thenSetStatus } = raw as Record<string, unknown>
 

@@ -1693,7 +1693,7 @@ describe('createInboxApi', () => {
   // --- method routing (HT-18 additions) ------------------------------------------
 
   describe('method routing', () => {
-    it('PATCH on the collection route is 405 with Allow: GET', async () => {
+    it('PATCH on the collection route is 405 with Allow: GET, POST', async () => {
       const { api } = await freshApi()
       const res = await api(
         new Request('https://x.example.test/api/v1/conversations', {
@@ -1702,7 +1702,7 @@ describe('createInboxApi', () => {
         }),
       )
       expect(res.status).toBe(405)
-      expect(res.headers.get('Allow')).toBe('GET')
+      expect(res.headers.get('Allow')).toBe('GET, POST')
       expect(res.headers.get('Cache-Control')).toBe('no-store')
     })
 
@@ -1772,7 +1772,7 @@ describe('createInboxApi', () => {
         }),
       )
       expect(res.status).toBe(405)
-      expect(res.headers.get('Allow')).toBe('GET')
+      expect(res.headers.get('Allow')).toBe('GET, POST')
       expect(await res.json()).toEqual({
         error: { code: expect.any(String), message: expect.any(String) },
       })

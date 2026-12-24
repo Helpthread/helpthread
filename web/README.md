@@ -107,5 +107,7 @@ mailboxes), `/invite/{token}` (accept), and the real-Agent assignee control
 split by `assigneeAgentId`). The avatar menu is personal-scope only (Your
 Profile, Log out); keyboard shortcuts live under Settings.
 
-Still not wired: Forward, Merge, and composing a NEW conversation from
-scratch ("New message") — all spec'd for v1 but not yet implemented.
+Writing to a customer first (`/new`, the envelope button under the folder
+rail) starts a conversation assigned to its author.
+
+Still not wired: Forward and Merge — spec'd for v1 but not yet implemented.
