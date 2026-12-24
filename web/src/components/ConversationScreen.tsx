@@ -696,11 +696,10 @@ export function ConversationScreen({
   // One key per logical send (spec §4a) — rotated on success, and on a
   // validation failure (the original attempt never reached the send path).
   const idempotencyKey = useRef<string>(crypto.randomUUID())
-  // What the first attempt under the current key asked for, or `null` if none
-  // was made. A retry replays that attempt, and a replay ignores
-  // `thenSetStatus`, so "Send and close" after a failed "Send reply" has to
-  // close the conversation itself.
-  const firstAttempt = useRef<{ close: boolean } | null>(null)
+  // Whether a send was already tried under the current key. A retry replays
+  // that first attempt, and a replay ignores `thenSetStatus`, so "Send and
+  // close" on a retry has to close the conversation itself.
+  const sendAttempted = useRef(false)
 
   const [status, setLocalStatus] = useState<ConversationStatus>(conversation.status)
   const [snoozedUntil, setSnoozedUntil] = useState<string | null>(conversation.snoozedUntil)
@@ -720,7 +719,7 @@ export function ConversationScreen({
 
   const [deleteArmed, setDeleteArmed] = useState(false)
   const deleteDisarmTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // Guards changeStatus against concurrent status changes: while one request
+  // Guards changeStatus and snooze against concurrent status changes: while one request
   // is in flight, a second click is a no-op rather than racing it — so
   // `previous` (captured per-call for rollback) is always a value the server
   // actually confirmed, never another in-flight call's unconfirmed optimism.
@@ -751,7 +750,7 @@ export function ConversationScreen({
     setSendFailed(false)
     setAssigneeAgentId(conversation.assigneeAgentId)
     idempotencyKey.current = crypto.randomUUID()
-    firstAttempt.current = null
+    sendAttempted.current = false
     setComposerGeneration((generation) => generation + 1)
     if (existingDraft.length > 0) {
       setComposerMode('reply')
@@ -854,9 +853,8 @@ export function ConversationScreen({
     setSendFailed(false)
     const html = el !== null && hasRichFormatting(el) ? el.innerHTML : undefined
     const wasClosedOrSpam = status === 'closed' || status === 'spam'
-    const isRetry = firstAttempt.current !== null
-    const first = firstAttempt.current ?? { close }
-    firstAttempt.current = first
+    const isRetry = sendAttempted.current
+    sendAttempted.current = true
     startTransition(async () => {
       const result = await sendReplyAction(
         conversation.id,
@@ -872,11 +870,12 @@ export function ConversationScreen({
         if (el !== null) el.innerHTML = ''
         setReplyTextLength(0)
         idempotencyKey.current = crypto.randomUUID()
-        firstAttempt.current = null
+        sendAttempted.current = false
         setComposerOpen(false)
         const closed =
           close &&
-          (first.close || !isRetry || (await setStatusAction(conversation.id, 'closed')).ok)
+          (!isRetry ||
+            (await setStatusAction(conversation.id, 'closed').catch(() => null))?.ok === true)
         if (closed) {
           setLocalStatus('closed')
           setSnoozedUntil(null)
@@ -901,9 +900,10 @@ export function ConversationScreen({
       // Honest failure copy per the design system's content rules; the
       // draft is preserved in every outcome.
       if (result.code === 'send_failed') {
-        // The status change commits with the reply, before delivery is tried.
-        if (first.close) setLocalStatus('closed')
+        // The reply and its status change were saved before delivery was
+        // tried, so show what the engine now has.
         setSendFailed(true)
+        router.refresh()
         return
       }
       if (result.code === 'retry_in_progress') {
@@ -914,7 +914,7 @@ export function ConversationScreen({
         // The original attempt never reached the send path — a replay key
         // has nothing to safely replay, so mint a fresh one.
         idempotencyKey.current = crypto.randomUUID()
-        firstAttempt.current = null
+        sendAttempted.current = false
       }
       setComposerError(result.message ?? 'Something went wrong. The draft is preserved.')
     })
@@ -1031,20 +1031,29 @@ export function ConversationScreen({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  // The engine can clear a snooze on its own (its time came, or the customer
-  // wrote back), so follow whatever each server refresh reports.
+  // The engine can change these on its own (a snooze ends, or the customer
+  // writes back), so follow whatever each server refresh reports.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: updatedAt is a trigger, so a refresh also corrects a local value the engine never had
   useEffect(() => {
+    setLocalStatus(conversation.status)
     setSnoozedUntil(conversation.snoozedUntil)
-  }, [conversation.snoozedUntil])
+  }, [conversation.status, conversation.snoozedUntil, conversation.updatedAt])
 
   async function snooze(when: Date): Promise<void> {
+    if (statusChangeInFlight.current) return
+    if (Number.isNaN(when.getTime())) {
+      showToast({ title: 'Pick a time first' })
+      return
+    }
     if (when.getTime() <= Date.now()) {
       showToast({ title: 'That time has passed', detail: 'Pick a later time.' })
       return
     }
     setSnoozeMenuOpen(false)
     const until = when.toISOString()
+    statusChangeInFlight.current = true
     const result = await snoozeAction(conversation.id, until).catch(() => null)
+    statusChangeInFlight.current = false
     if (!result?.ok) {
       showToast({ title: "Couldn't snooze the conversation", detail: 'Please try again.' })
       return
@@ -1566,11 +1575,7 @@ export function ConversationScreen({
                   Nothing reached the customer. The draft is preserved.
                 </div>
                 <div style={{ marginTop: 8 }}>
-                  <Button
-                    variant="outline"
-                    disabled={isPending}
-                    onClick={() => sendReply(firstAttempt.current?.close ?? false)}
-                  >
+                  <Button variant="outline" disabled={isPending} onClick={() => sendReply()}>
                     {isPending ? 'Sending…' : 'Retry send'}
                   </Button>
                 </div>
