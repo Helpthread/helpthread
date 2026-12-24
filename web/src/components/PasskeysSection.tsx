@@ -16,7 +16,7 @@ import {
   startAuthentication,
   startRegistration,
 } from '@simplewebauthn/browser'
-import { type FormEvent, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type FormEvent, useEffect, useRef, useState } from 'react'
 import type { Passkey } from '../lib/api-types'
 import {
   addPasskeyAction,
@@ -55,6 +55,14 @@ function promptMessage(error: unknown): string {
   return 'No passkey was used. Try again when you are ready.'
 }
 
+const SECTION_STYLE: CSSProperties = {
+  borderTop: '1px solid var(--ht-divider)',
+  paddingTop: 16,
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 8,
+}
+
 export function PasskeysSection({
   agentId,
   isSelf,
@@ -62,7 +70,8 @@ export function PasskeysSection({
 }: {
   agentId: string
   isSelf: boolean
-  passkeys: Passkey[]
+  /** `'failed'` when the list couldn't be loaded. */
+  passkeys: Passkey[] | 'failed'
 }) {
   const showToast = useToast()
   // Rows show local dates, which the server can't know.
@@ -97,19 +106,20 @@ export function PasskeysSection({
     }
   }
 
+  if (passkeys === 'failed') {
+    return (
+      <section aria-label="Passkeys" style={SECTION_STYLE}>
+        <div style={{ fontSize: 13, fontWeight: 700 }}>Passkeys</div>
+        <div style={{ fontSize: 13, color: 'var(--ht-ink-muted)' }}>
+          Couldn't load the passkeys. Reload the page to try again.
+        </div>
+      </section>
+    )
+  }
   if (!isSelf && passkeys.length === 0) return null
 
   return (
-    <section
-      aria-label="Passkeys"
-      style={{
-        borderTop: '1px solid var(--ht-divider)',
-        paddingTop: 16,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 8,
-      }}
-    >
+    <section aria-label="Passkeys" style={SECTION_STYLE}>
       <div style={{ fontSize: 13, fontWeight: 700 }}>Passkeys</div>
       {passkeys.length > 0 && (
         <div

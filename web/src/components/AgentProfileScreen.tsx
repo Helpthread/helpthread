@@ -115,7 +115,7 @@ export function AgentProfileScreen({
   /** The signed-in Agent (`getMe()`) — determines self vs. admin-on-another. */
   viewer: SelfAgent
   /** `null` when this deployment doesn't offer passkeys. */
-  passkeys: Passkey[] | null
+  passkeys: Passkey[] | 'failed' | null
 }) {
   const router = useRouter()
   const showToast = useToast()
