@@ -29,6 +29,7 @@ import {
   type ConversationStatus,
   type ConversationSummary,
   deleteConversation,
+  getMe,
   listConversations,
   postNote,
   postReply,
@@ -191,7 +192,12 @@ export async function loadOlderAction(
   if (!(await hasValidSession())) {
     throw new Error('unauthorized')
   }
-  if (folder === 'review') return loadReviewQueue(cursor)
+  if (folder === 'review') {
+    // The cookie outlives a disabled Agent, and this list has unsent drafts in
+    // it. The engine refuses `getMe` for one, as it does when the folder opens.
+    await getMe()
+    return loadReviewQueue(cursor)
+  }
   const page = await listConversations({ folder, cursor })
   return { conversations: page.conversations, nextCursor: page.nextCursor }
 }
