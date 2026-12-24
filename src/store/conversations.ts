@@ -1644,8 +1644,15 @@ export function createConversationStore(db: Db): ConversationStore {
               'SELECT status FROM conversations WHERE id = $1 FOR UPDATE',
               [start.forwardedFrom],
             )
-            if (original === undefined) return { ok: false, reason: 'not-found' }
-            if (original.status === 'deleted') return { ok: false, reason: 'deleted' }
+            if (original === undefined || original.status === 'deleted') {
+              // Unless the same request got here first: then that copy is the answer.
+              const stored = await tx.query('SELECT 1 FROM conversations WHERE id = $1', [
+                conversationId,
+              ])
+              if (stored.length === 0) {
+                return { ok: false, reason: original === undefined ? 'not-found' : 'deleted' }
+              }
+            }
           }
           const [inserted] = await tx.query<{ number: number }>(
             `INSERT INTO conversations (id, subject, customer_email, mailbox_id, assignee_agent_id)

@@ -22,13 +22,13 @@ describe('withForwardedConversation', () => {
   it('turns HTML into readable text', () => {
     expect(
       quoted(
-        '<html><head><title>T</title><style>p { color: red }</style></head><body><p>Hi&nbsp;there,</p><div>a &amp; b<br>c &#39;d&#39; &unknown;</div><script>x()</script></body></html>',
+        '<html><head><title>T</title><style>p { color: red }</style></head><body><p>Hi&nbsp;there,</p><div>a &amp; b<br>c &#39;d&#39; &#x41; &euro;10 &Eacute; &unknown;</div><script>x()</script></body></html>',
       ),
-    ).toBe("Hi there,\na & b\nc 'd' &unknown;")
+    ).toBe("Hi there,\na & b\nc 'd' A €10 É &unknown;")
   })
 
   it('never produces a character the database refuses', () => {
-    expect(quoted('a&#0;b')).toBe('a b')
+    expect(quoted('a&#0;b&#xd800;c&#x110000;d')).toBe('a\ufffdb\ufffdc\ufffdd')
   })
 
   it.each(['<', '<style', '<br', ' <b> ', '&', '\n<br>', '</style'])(

@@ -8,6 +8,7 @@
  * delivered and mail from anyone else are left out.
  */
 
+import { decode } from 'html-entities'
 import type { StoredThread } from '../store/conversations.js'
 
 const normalized = (address: string) => address.trim().normalize('NFC').toLowerCase()
@@ -32,14 +33,6 @@ interface ForwardedConversation {
   threads: StoredThread[]
 }
 
-const ENTITIES: Record<string, string> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  nbsp: ' ',
-}
-
 /**
  * Readable text for a message that only came as HTML. Escaped again before it
  * goes into any HTML.
@@ -55,17 +48,21 @@ function textFromHtml(html: string): string {
     const end = piece.search(/<\/(?:style|script|title)\b/i)
     return end === -1 ? '' : piece.slice(end)
   })
-  return [start, ...visible]
+  const text = [start, ...visible]
     .join('')
     .replace(/\s+/g, ' ')
     .replace(/<(?:br|\/p|\/div|\/tr|\/li|\/h[1-6])\b[^<>]*>/gi, '\n')
     .replace(/<[^<>]*>/g, '')
-    .replace(/&#(\d{1,6});/g, (_, code: string) => String.fromCodePoint(Number(code) || 32))
-    .replace(/&([a-z]{1,8});/gi, (whole, name: string) => ENTITIES[name.toLowerCase()] ?? whole)
-    .split('\n')
-    .map((line) => line.trim())
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
+  return (
+    decode(text)
+      .replace(/\u00a0/g, ' ')
+      // Half a character on its own, which can't be stored.
+      .replace(/\p{Surrogate}/gu, '\ufffd')
+      .split('\n')
+      .map((line) => line.trim())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+  )
 }
 
 function escapeHtml(text: string): string {

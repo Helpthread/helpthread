@@ -409,6 +409,23 @@ describe('POST /api/v1/conversations', () => {
       expect(sent).toHaveLength(0)
     })
 
+    it('answers with the stored copy when the same request finished first', async () => {
+      const { start, original, store, count } = await withOriginal()
+      const append = store.appendThread
+      let first: Created | undefined
+      store.appendThread = async (...args) => {
+        store.appendThread = append
+        first = (await (await start({ forwardOf: original })).json()) as Created
+        await store.deleteConversation(original)
+        return append(...args)
+      }
+      const res = await start({ forwardOf: original })
+      expect(res.status).toBe(201)
+      expect(((await res.json()) as Created).conversationId).toBe(first?.conversationId)
+      expect(await count()).toBe(2)
+      expect(sent).toHaveLength(1)
+    })
+
     it("refuses a conversation the Agent can't see", async () => {
       const { start, original, db, mailboxStore, count } = await withOriginal()
       const other = await mailboxStore.upsertConnectedMailbox({

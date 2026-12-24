@@ -412,9 +412,9 @@ export function NewMessageScreen({
 
         {forward !== null && (
           <p style={{ margin: '10px 0 0', fontSize: 12.5, color: 'var(--ht-ink-muted)' }}>
-            The messages in this conversation are added below yours. Internal notes, drafts,
-            attachments and mail from anyone but the customer aren&apos;t included. Answers come
-            back as a new conversation, which the customer can&apos;t see.
+            The customer&apos;s messages and the replies sent to them are added below yours.
+            Internal notes, drafts, attachments and mail from anyone else aren&apos;t included.
+            Answers come back as a new conversation, which the customer can&apos;t see.
           </p>
         )}
 
