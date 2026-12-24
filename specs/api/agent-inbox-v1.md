@@ -472,6 +472,39 @@ cross-mailbox `{replyId}`.
 Writes are admin-only in v1; a future increment may relax authoring to any Agent. `GET` is
 open to every Agent so the picker works regardless of who authored the library.
 
+### 4i. Notifications (v1.1)
+
+What the bell shows the acting Agent. Both routes need the acting-Agent header (`401`
+without it) and only ever concern that Agent.
+
+**`GET /api/v1/notifications`** → `200 { notifications: Notification[]; unreadCount: number }`
+
+```ts
+interface Notification {
+  kind: 'customer_message' | 'note' | 'assigned'
+  at: string              // ISO 8601
+  unread: boolean
+  actorName: string | null // who wrote the note or made the assignment
+  conversation: { id: string; number: number; subject: string; customerEmail: string }
+}
+```
+
+- One entry per `active` or `pending` conversation: the latest thing that happened in it.
+  Newest first, at most 20, going back 30 days. `unreadCount` also counts entries past the 20.
+- `customer_message`: the conversation is assigned to this Agent or to nobody. `note` and
+  `assigned`: it is assigned to this Agent, and somebody else did it.
+- A customer message anyone has since replied to is left out, and so is anything this Agent
+  has since written after. A draft waiting for review is not a reply, and once approved it
+  counts from its approval. A reply that failed to send doesn't count.
+- A non-admin only hears about mailboxes they have been given
+  (`specs/auth/agents-and-auth.md` §3.4). A conversation with no mailbox on record is shown.
+- Nothing is stored per notification: the list is read from messages, notes and assignments.
+
+**`POST /api/v1/notifications/seen`**, body `{ through: string }` → `204`. Everything up to
+`through` becomes read. Send the `at` of the newest entry shown, so that one arriving in the
+meantime stays unread. It never moves backwards or past the current time. A missing or
+invalid time → `400 validation_failed`.
+
 ## 5. Security notes
 
 - **`bodyHtml` is untrusted and unsanitized.** The parser stores inbound HTML verbatim,

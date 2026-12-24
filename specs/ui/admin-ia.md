@@ -49,7 +49,8 @@ another product's packaging—defines what belongs in core and what is paid.
   (cache, migrate, logout-all, manual fetch). *Deferred; serverless changes its shape.*
 - **Per-Agent Notifications** — Email/Browser/Mobile matrix per event class, with
   deployment-level defaults under Settings → Alerts. *Deferred; needs engine support.*
-- **Notifications bell** — dropdown feed of conversation events. *Deferred.*
+- **Notifications bell** — dropdown feed of conversation events, with an unread count.
+  *Built.*
 - **Global search** — top-bar. *Deferred.*
 
 ## 3. Standing rules for future increments

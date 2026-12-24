@@ -56,6 +56,20 @@ export interface SelfAgent {
   timezone: string
 }
 
+/** One entry in the notifications bell: the latest event in one conversation (spec §4i). */
+export interface Notification {
+  kind: 'customer_message' | 'note' | 'assigned'
+  at: string
+  unread: boolean
+  actorName: string | null
+  conversation: { id: string; number: number; subject: string; customerEmail: string }
+}
+
+export interface NotificationFeed {
+  notifications: Notification[]
+  unreadCount: number
+}
+
 /** What the login UI needs to render one login method (`GET /auth/providers`, spec §6). */
 export interface AuthProviderDescriptor {
   key: string

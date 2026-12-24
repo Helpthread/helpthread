@@ -30,6 +30,7 @@ import {
   type ConversationSummary,
   deleteConversation,
   listConversations,
+  markNotificationsSeen,
   postNote,
   postReply,
   putAssignee,
@@ -150,6 +151,20 @@ export async function putAssigneeAction(
     await putAssignee(conversationId, assigneeAgentId)
     revalidatePath(`/conversations/${conversationId}`)
     revalidatePath('/inbox/[folder]', 'page')
+    return { ok: true }
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { ok: false, code: error.code, message: error.message }
+    }
+    return { ok: false, code: 'network', message: 'Could not reach the server.' }
+  }
+}
+
+/** Mark the signed-in Agent's notifications read, up to the newest one shown. No revalidation: only the bell shows them. */
+export async function markNotificationsSeenAction(through: string): Promise<ActionResult> {
+  if (!(await hasValidSession())) return UNAUTHORIZED_RESULT
+  try {
+    await markNotificationsSeen(through)
     return { ok: true }
   } catch (error) {
     if (error instanceof ApiError) {

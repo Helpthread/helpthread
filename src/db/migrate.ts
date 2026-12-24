@@ -2217,6 +2217,27 @@ CREATE INDEX IF NOT EXISTS conversations_customer_email_normalized_idx
 `
 
 /**
+ * Migration 040 — what the notifications bell needs that was not already
+ * stored (specs/api/agent-inbox-v1.md §4i). The feed itself is read from
+ * existing messages, notes and assignments (`src/store/notifications.ts`).
+ *
+ * - `agents.notifications_seen_at` is the line between read and unread. It
+ *   defaults to now, so nobody starts with a backlog of old mail.
+ * - `conversations.assigned_at` / `assigned_by_agent_id` say when the current
+ *   assignee was given the conversation and by whom. Assignments made before
+ *   this migration keep `NULL` and never notify.
+ *
+ * The index covers the feed's scan of recent messages, which runs every time
+ * the bell refreshes.
+ */
+const MIGRATION_040_NOTIFICATIONS = `
+ALTER TABLE agents ADD COLUMN notifications_seen_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE conversations ADD COLUMN assigned_at timestamptz;
+ALTER TABLE conversations ADD COLUMN assigned_by_agent_id uuid REFERENCES agents(id) ON DELETE SET NULL;
+CREATE INDEX threads_notifiable_idx ON threads (created_at) WHERE direction IN ('inbound', 'note');
+`
+
+/**
  * Every migration, in the order they must apply. `id` is the sole ordering
  * key (ascending) — array position is not relied upon, so re-sorting this
  * array by accident is harmless. Exported (read-only) so
@@ -2395,6 +2416,11 @@ export const MIGRATIONS: readonly Migration[] = [
     id: 34,
     name: 'customer_email_lookup',
     sql: MIGRATION_034_CUSTOMER_EMAIL_LOOKUP,
+  },
+  {
+    id: 40,
+    name: 'notifications',
+    sql: MIGRATION_040_NOTIFICATIONS,
   },
 ]
 

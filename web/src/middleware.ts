@@ -37,6 +37,9 @@ const PUBLIC_PATHS = new Set<string>([
 /** Path PREFIXES that are public regardless of what follows — currently just the invite-accept token route. */
 const PUBLIC_PREFIXES: readonly string[] = ['/invite/']
 
+/** What the bell polls (`app/notifications/route.ts`). */
+const NOTIFICATIONS_PATH = '/notifications'
+
 export function isPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.has(pathname) || PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix))
 }
@@ -71,7 +74,9 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
   }
 
   const response = NextResponse.next()
-  if (session.shouldRefresh) {
+  // The bell asks for this on a timer. It must not count as the Agent being
+  // active, or a tab left open would never log out.
+  if (session.shouldRefresh && pathname !== NOTIFICATIONS_PATH) {
     // Thread `sub` through the re-stamp — spec §8's called-out trap: a
     // refresh that re-minted the cookie WITHOUT the just-verified identity
     // would silently drop the signed-in Agent mid-session. `sub` being a
