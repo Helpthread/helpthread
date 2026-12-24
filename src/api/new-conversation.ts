@@ -7,6 +7,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { withForwardedConversation } from '../mail/forward.js'
 import type { Keyring } from '../mail/reply-token.js'
 import { type SelfEchoGuardDeps, sendReply } from '../mail/send.js'
 import { SenderResolutionError, type SenderResolver } from '../mail/sender-resolver.js'
@@ -27,6 +28,8 @@ const MAX_ADDRESS_LENGTH = 254
 
 /** One bare address: no display name, no list, nothing a mail header could be split on. */
 const ADDRESS = /^[^\s\p{Cc}@,;:<>()"\\]+@[^\s\p{Cc}@,;:<>()"\\]+\.[^\s\p{Cc}@,;:<>()"\\]+$/u
+
+const NO_ORIGINAL = 'forwardOf must name a conversation you have access to.'
 
 const invalid = (message: string) => apiError(400, 'validation_failed', message)
 
@@ -72,8 +75,8 @@ export async function handleCreateConversation(
 
   const parsedBody = await parseJsonBody(request)
   if (!parsedBody.ok) return invalid('Request body must be valid JSON.')
-  const message = parseReplyBody(parsedBody.value)
-  if (message === null) return invalid('text is required and must be 1-5000 characters.')
+  const written = parseReplyBody(parsedBody.value)
+  if (written === null) return invalid('text is required and must be 1-5000 characters.')
 
   const raw = parsedBody.value as Record<string, unknown>
   const to = typeof raw.to === 'string' ? raw.to.trim() : ''
@@ -95,17 +98,31 @@ export async function handleCreateConversation(
     typeof mailboxId === 'string' && isUuid(mailboxId)
       ? await deps.mailboxStore.getMailboxById(mailboxId)
       : null
-  const allowed =
-    mailbox !== null &&
-    mailbox.status === 'active' &&
-    (actingAgent.role === 'admin' ||
-      (await deps.agentStore.listAgentMailboxIds(actingAgent.id))?.includes(mailbox.id) === true)
-  if (mailbox === null || !allowed) {
+  const granted =
+    actingAgent.role === 'admin' ? null : await deps.agentStore.listAgentMailboxIds(actingAgent.id)
+  const canUse = (id: string) => actingAgent.role === 'admin' || granted?.includes(id) === true
+  if (mailbox === null || mailbox.status !== 'active' || !canUse(mailbox.id)) {
     return invalid('mailboxId must name a connected mailbox you have access to.')
   }
   const ownAddresses = (await deps.mailboxStore.listMailboxes()).map((m) => m.address.toLowerCase())
   if (ownAddresses.includes(to.toLowerCase())) {
     return invalid('The recipient (to) is one of your own mailboxes.')
+  }
+
+  let message = written
+  let forwardedFrom: string | undefined
+  // A retry sends what the first attempt stored, so it needs nothing more from
+  // the original, which may have changed or been deleted since.
+  if (raw.forwardOf !== undefined && earlier === null) {
+    const original =
+      typeof raw.forwardOf === 'string' && isUuid(raw.forwardOf)
+        ? await deps.store.getConversation(raw.forwardOf, { includeDeleted: false })
+        : null
+    if (original === null || (original.mailboxId !== null && !canUse(original.mailboxId))) {
+      return invalid(NO_ORIGINAL)
+    }
+    message = { ...written, ...withForwardedConversation(written, original) }
+    forwardedFrom = original.id
   }
 
   let resolved: Awaited<ReturnType<SenderResolver['resolve']>>
@@ -134,6 +151,7 @@ export async function handleCreateConversation(
         customerEmail: to,
         mailboxId: mailbox.id,
         assigneeAgentId: actingAgent.id,
+        forwardedFrom,
       },
     },
     {
@@ -154,6 +172,8 @@ export async function handleCreateConversation(
     )
   }
   if (!result.ok && result.reason !== 'send-failed') {
+    // Deleted while this request ran. Nothing was stored or sent.
+    if (forwardedFrom !== undefined) return invalid(NO_ORIGINAL)
     return apiError(404, 'not_found', 'This conversation was deleted.')
   }
 

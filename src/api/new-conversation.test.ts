@@ -310,4 +310,133 @@ describe('POST /api/v1/conversations', () => {
     expect((await start()).status).toBe(400)
     expect(await count()).toBe(0)
   })
+
+  describe('forwarding', () => {
+    async function withOriginal() {
+      const ctx = await setup()
+      const { conversationId: original } = await ctx.store.createConversation({
+        subject: 'Broken kettle',
+        customerEmail: 'sam@customer.test',
+        mailboxId: ctx.mailbox.id,
+        firstMessage: {
+          direction: 'inbound',
+          messageId: null,
+          fromAddress: 'sam@customer.test',
+          bodyText: null,
+          bodyHtml: '<style>p{}</style><p>It is &lt;broken&gt;</p><p>Please help</p>',
+        },
+      })
+      const post = (path: string, body: unknown, key?: string) =>
+        ctx.api(
+          req('POST', `/api/v1/conversations/${original}/${path}`, {
+            agentId: ctx.me.id,
+            key,
+            body,
+          }),
+        )
+      expect((await post('notes', { text: 'SECRET NOTE' })).status).toBe(201)
+      expect((await post('replies', { text: 'On its way' }, 'r1')).status).toBe(201)
+      await ctx.store.appendThread(original, {
+        direction: 'inbound',
+        messageId: null,
+        fromAddress: 'someone-else@other.test',
+        bodyText: 'SECRET FROM A THIRD PARTY',
+      })
+      refuse = true
+      expect((await post('replies', { text: 'NEVER ARRIVED' }, 'r2')).status).toBe(502)
+      refuse = false
+      sent = []
+      return { ...ctx, original }
+    }
+
+    it('sends what the customer could see, and nothing else', async () => {
+      const { start, original } = await withOriginal()
+      const res = await start({ forwardOf: original, text: 'Can you look?', html: '<b>Look</b>' })
+      expect(res.status).toBe(201)
+      const text = sent[0]?.text ?? ''
+      expect(text.startsWith('Can you look?\n\n---------- Forwarded')).toBe(true)
+      expect(text).toContain('Subject: Broken kettle')
+      expect(text).toMatch(
+        /From: sam@customer\.test\nDate: .+\n\nIt is <broken>\nPlease help\n\nFrom: support@/,
+      )
+      expect(text).toContain('On its way')
+      const html = sent[0]?.html ?? ''
+      expect(html.startsWith('<b>Look</b>')).toBe(true)
+      expect(html).toContain('It is &lt;broken&gt;')
+      for (const body of [text, html]) {
+        expect(body).not.toContain('SECRET')
+        expect(body).not.toContain('NEVER ARRIVED')
+      }
+    })
+
+    it('leaves one note on the original, also when retried, and no reply there', async () => {
+      const { start, original, store } = await withOriginal()
+      const { number } = (await (await start({ forwardOf: original })).json()) as Created
+      await start({ forwardOf: original })
+      const threads = (await store.getConversation(original))?.threads ?? []
+      expect(threads.filter((t) => t.bodyText?.startsWith('Forwarded to'))).toMatchObject([
+        {
+          direction: 'note',
+          bodyText: `Forwarded to jordan@customer.test in conversation #${number}.`,
+        },
+      ])
+      expect(threads).toHaveLength(6)
+    })
+
+    it('a retry sends the stored copy, even when the original is gone', async () => {
+      const { start, original, store, count } = await withOriginal()
+      refuse = true
+      const first = (await (await start({ forwardOf: original })).json()) as Created
+      refuse = false
+      await store.deleteConversation(original)
+
+      const again = await start({ forwardOf: original })
+      expect(again.status).toBe(201)
+      expect(((await again.json()) as Created).conversationId).toBe(first.conversationId)
+      expect(sent.at(-1)?.text).toContain('It is <broken>')
+      expect(await count()).toBe(2)
+    })
+
+    it('forwards nothing when the original is deleted while it runs', async () => {
+      const { start, original, store, count } = await withOriginal()
+      const append = store.appendThread
+      store.appendThread = async (...args) => {
+        await store.deleteConversation(original)
+        return append(...args)
+      }
+      expect((await start({ forwardOf: original })).status).toBe(400)
+      expect(await count()).toBe(1)
+      expect(sent).toHaveLength(0)
+    })
+
+    it('answers with the stored copy when the same request finished first', async () => {
+      const { start, original, store, count } = await withOriginal()
+      const append = store.appendThread
+      let first: Created | undefined
+      store.appendThread = async (...args) => {
+        store.appendThread = append
+        first = (await (await start({ forwardOf: original })).json()) as Created
+        await store.deleteConversation(original)
+        return append(...args)
+      }
+      const res = await start({ forwardOf: original })
+      expect(res.status).toBe(201)
+      expect(((await res.json()) as Created).conversationId).toBe(first?.conversationId)
+      expect(await count()).toBe(2)
+      expect(sent).toHaveLength(1)
+    })
+
+    it("refuses a conversation the Agent can't see", async () => {
+      const { start, original, db, mailboxStore, count } = await withOriginal()
+      const other = await mailboxStore.upsertConnectedMailbox({
+        address: 'private@example.test',
+        provider: 'gmail',
+      })
+      await db.query('UPDATE conversations SET mailbox_id = $1', [other.id])
+      expect((await start({ forwardOf: original })).status).toBe(400)
+      expect((await start({ forwardOf: 'nope' })).status).toBe(400)
+      expect(await count()).toBe(1)
+      expect(sent).toHaveLength(0)
+    })
+  })
 })

@@ -96,7 +96,7 @@ export async function sendReplyAction(
 
 /** Start a conversation (spec §4j). `delivery` is `'failed'` when the provider refused the message, and `'pending'` when the outcome couldn't be saved. The conversation exists either way. `agentId` is who the page was opened as: another Agent may have signed in from a second tab since, and must not send this one's message. */
 export async function startConversationAction(
-  input: { mailboxId: string; to: string; subject: string; text: string; html?: string },
+  input: Parameters<typeof createConversation>[0],
   idempotencyKey: string,
   agentId: string,
 ): Promise<
