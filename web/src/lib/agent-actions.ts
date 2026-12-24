@@ -99,9 +99,10 @@ export async function deleteAgentAction(id: string): Promise<AgentActionResult> 
 export async function setAgentPasswordAction(
   id: string,
   password: string,
+  currentPassword?: string,
 ): Promise<AgentActionResult> {
   try {
-    await setAgentPassword(id, password)
+    await setAgentPassword(id, password, currentPassword)
     return { ok: true }
   } catch (error) {
     return toActionResult(error)

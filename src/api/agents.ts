@@ -55,7 +55,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { buildInviteEmail } from '../auth/invite-email.js'
 import { mintInviteToken, verifyInviteToken } from '../auth/invite-token.js'
-import { hashPassword, MAX_PASSWORD_LENGTH } from '../auth/password-hash.js'
+import { hashPassword, MAX_PASSWORD_LENGTH, verifyPassword } from '../auth/password-hash.js'
 import type { AuthAttempt, AuthProvider } from '../auth/provider.js'
 import { WebAuthnChallengeExpiredError } from '../auth/webauthn-provider.js'
 import type { Keyring } from '../mail/reply-token.js'
@@ -623,7 +623,14 @@ export async function handleDeleteAgent(
 
 // --- POST /api/v1/agents/{id}/password ---------------------------------------
 
-/** `POST /api/v1/agents/{id}/password` (spec §6) — self, or admin reset. Refused (`409`) for an `invited` target. */
+/**
+ * `POST /api/v1/agents/{id}/password` (spec §6) — self, or admin reset.
+ * Refused (`409`) for an `invited` target.
+ *
+ * Changing your OWN password, admins included, needs the current one: with
+ * the session alone, a stolen session could set a password it knows and then
+ * use it to pass the passkey step-up (passkeys.md §5).
+ */
 export async function handleSetAgentPassword(
   id: string,
   actingAgent: AgentRecord | null,
@@ -634,7 +641,8 @@ export async function handleSetAgentPassword(
   if (!isUuid(id)) return NOT_FOUND()
 
   const isAdmin = actingAgent.role === 'admin'
-  const isSelf = actingAgent.id === id
+  // The database matches a UUID in any letter case, so this has to as well.
+  const isSelf = actingAgent.id === id.toLowerCase()
   if (!isAdmin && !isSelf) {
     return apiError(403, 'forbidden', 'You may only change your own password.')
   }
@@ -655,6 +663,29 @@ export async function handleSetAgentPassword(
   const password = body === null ? null : validatePassword(body.password)
   if (password === null) {
     return apiError(400, 'validation_failed', 'password must be 8-256 characters.')
+  }
+
+  if (isSelf) {
+    const currentPassword = body?.currentPassword
+    if (typeof currentPassword !== 'string') {
+      return apiError(400, 'validation_failed', 'currentPassword is required.')
+    }
+    const identity = await deps.store.getPasswordIdentity(id)
+    if (
+      identity === null ||
+      currentPassword.length > MAX_PASSWORD_LENGTH ||
+      !verifyPassword(currentPassword, identity.secretHash)
+    ) {
+      return apiError(403, 'forbidden', "That isn't your current password.")
+    }
+    const replaced = await deps.store.replacePassword(
+      id,
+      identity.secretHash,
+      hashPassword(password),
+    )
+    return replaced
+      ? noContent()
+      : apiError(409, 'conflict', 'The password was changed in the meantime. Please try again.')
   }
 
   await deps.store.setPassword(id, hashPassword(password))

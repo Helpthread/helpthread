@@ -126,6 +126,7 @@ export function AgentProfileScreen({
   const [timezone, setTimezone] = useState(agent.timezone)
   const [role, setRole] = useState<AgentRole>(agent.role)
   const [disabled, setDisabled] = useState(agent.status === 'disabled')
+  const [currentPassword, setCurrentPassword] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -136,7 +137,10 @@ export function AgentProfileScreen({
 
   const passwordMismatch = confirmPassword.length > 0 && password !== confirmPassword
   const canChangePassword = (isSelf || isAdmin) && agent.status !== 'invited'
-  const canSetPassword = password.length >= MIN_PASSWORD_LENGTH && password === confirmPassword
+  const canSetPassword =
+    password.length >= MIN_PASSWORD_LENGTH &&
+    password === confirmPassword &&
+    (!isSelf || currentPassword.length > 0)
 
   function saveProfile(): void {
     if (isPending || !canEdit) return
@@ -170,11 +174,14 @@ export function AgentProfileScreen({
     if (isPending || !canSetPassword) return
     setPasswordError(null)
     startTransition(async () => {
-      const result = await invokeAction(setAgentPasswordAction(agent.id, password))
+      const result = await invokeAction(
+        setAgentPasswordAction(agent.id, password, isSelf ? currentPassword : undefined),
+      )
       if (!result.ok) {
         setPasswordError(result.message ?? 'Could not change the password. Please try again.')
         return
       }
+      setCurrentPassword('')
       setPassword('')
       setConfirmPassword('')
       showToast({ title: 'Password updated' })
@@ -441,6 +448,16 @@ export function AgentProfileScreen({
           <div style={{ fontSize: 13, fontWeight: 700 }}>
             {isSelf ? 'Change password' : "Reset this Agent's password"}
           </div>
+          {isSelf && (
+            <input
+              type="password"
+              autoComplete="current-password"
+              placeholder="Current password"
+              value={currentPassword}
+              onChange={(event) => setCurrentPassword(event.target.value)}
+              style={textFieldStyle()}
+            />
+          )}
           <input
             type="password"
             autoComplete="new-password"

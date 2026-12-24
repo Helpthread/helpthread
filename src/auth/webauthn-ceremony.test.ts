@@ -379,6 +379,33 @@ describe('verifyAuthenticationCeremony', () => {
     expect(after?.signCountRegressionAt).toBeNull()
   })
 
+  it('a passkey deleted and re-registered after its signature was checked is rejected', async () => {
+    const { store: s, agentStore: as } = await setup()
+    const agentId = await makeAgent(as, 'replaced@example.test')
+    const originalId = await makeCredential(s, agentId, 0)
+    const minted = await mintAuthChallenge(s)
+    verifyAuthenticationResponse.mockImplementation(async () => {
+      await (db as Db).query('DELETE FROM webauthn_credentials WHERE id = $1', [originalId])
+      await makeCredential(s, agentId, 0)
+      return verifiedResult(1)
+    })
+
+    const result = await verifyAuthenticationCeremony(
+      { db: db as Db, store: s, keyring: KEYRING, rp: RP },
+      {
+        ceremony: 'authentication',
+        responseJson: responseFor('cred-1', agentId),
+        challengeToken: minted.token,
+      },
+    )
+
+    expect(result).toEqual({ ok: false, reason: 'invalid' })
+    const replacement = await s.getCredentialByCredentialId('cred-1')
+    expect(replacement?.id).not.toBe(originalId)
+    expect(replacement?.signCount).toBe(0)
+    expect(replacement?.lastUsedAt).toBeNull()
+  })
+
   it('a disabled Agent is rejected even with a fully valid ceremony', async () => {
     const { store: s, agentStore: as } = await setup()
     const agentId = await makeAgent(as, 'a@example.test')

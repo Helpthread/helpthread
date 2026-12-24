@@ -260,7 +260,10 @@ export async function verifyAuthenticationCeremony(
     // The locked re-read the TOCTOU fix requires (module doc) — every
     // subsequent decision uses THIS row, not the unlocked one above.
     const locked = await deps.store.getCredentialForUpdateInTx(credential.credentialId, tx)
-    if (locked === null) return { kind: 'rejected' }
+    // A different row means the verified passkey was deleted and its
+    // authenticator re-registered in between: the signature was checked
+    // against the old row's key, so it proves nothing about this one.
+    if (locked === null || locked.id !== credential.id) return { kind: 'rejected' }
 
     // Spec §8: Tier 1 (never reported nonzero) is exempt; Tier 2 (has ever
     // reported nonzero) rejects any counter <= the locked stored maximum.
