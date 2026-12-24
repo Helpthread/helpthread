@@ -778,17 +778,17 @@ async function writeParsedEmail(
 
   let conversationId = decision.conversationId
   let appended = await appendThreadInTx(tx, conversationId, firstMessage)
-  if (!appended.ok && appended.reason === 'deleted') {
+  while (!appended.ok && appended.reason === 'deleted') {
     // Merged, not deleted by anyone: the answer belongs with the messages it
-    // answers (threading.md §5). Never more than one step (mergeConversation).
+    // answers (threading.md §5). One step for each merge. It ends, because a
+    // merged conversation can never be merged into again.
     const [source] = await tx.query<{ merged_into_id: string | null }>(
       'SELECT merged_into_id FROM conversations WHERE id = $1',
       [conversationId],
     )
-    if (source?.merged_into_id != null) {
-      conversationId = source.merged_into_id
-      appended = await appendThreadInTx(tx, conversationId, firstMessage)
-    }
+    if (source?.merged_into_id == null) break
+    conversationId = source.merged_into_id
+    appended = await appendThreadInTx(tx, conversationId, firstMessage)
   }
   if (appended.ok) {
     // Gated on `created` (module doc above): a replay

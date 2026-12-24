@@ -32,9 +32,12 @@ const CUSTOMER = 'jordan@customer.test'
 describe('/api/v1/conversations/{id}/merge', () => {
   let db: Db | undefined
   let sent: OutboundEmail[] = []
+  /** Runs while an email is being sent; may throw to refuse it. */
+  let duringSend: () => Promise<unknown> = async () => {}
   const sender: EmailSender = {
     maxSendMs: 30_000,
     async send(email) {
+      await duringSend()
       sent.push(email)
       return {}
     },
@@ -44,6 +47,7 @@ describe('/api/v1/conversations/{id}/merge', () => {
     await db?.close()
     db = undefined
     sent = []
+    duringSend = async () => {}
   })
 
   async function freshApi(): Promise<{
@@ -157,15 +161,16 @@ describe('/api/v1/conversations/{id}/merge', () => {
       const body = (await res.json()) as { conversations?: { id: string }[] }
       return body.conversations?.map((c) => c.id) ?? res.status
     }
-    const reply = async (id: string, text: string, key: string) => {
-      const res = await ctx.api(
+    const postReply = (id: string, text: string, key: string) =>
+      ctx.api(
         req('POST', `/api/v1/conversations/${id}/replies`, {
           agentId: admin.id,
           key,
           body: { text },
         }),
       )
-      expect(res.status).toBe(201)
+    const reply = async (id: string, text: string, key: string) => {
+      expect((await postReply(id, text, key)).status).toBe(201)
     }
     /** Mail from the customer answering the last message sent. */
     const answer = async (text: string) => {
@@ -204,6 +209,7 @@ describe('/api/v1/conversations/{id}/merge', () => {
       conversation,
       merge,
       candidates,
+      postReply,
       reply,
       answer,
       texts,
@@ -276,6 +282,44 @@ describe('/api/v1/conversations/{id}/merge', () => {
     expect(await (await merge(target, source)).json()).toMatchObject({ status: 'closed' })
   })
 
+  it("doesn't let a moved reply's key swallow a new reply", async () => {
+    const { conversation, merge, reply, texts } = await setup()
+    const target = await conversation('a')
+    const source = await conversation('b')
+    await reply(source, 'old', 'k')
+    await merge(target, source)
+    await reply(target, 'new', 'k')
+    await reply(target, 'newer', `${source}:k`)
+    expect(sent).toHaveLength(3)
+    expect(await texts(target)).toEqual(expect.arrayContaining(['old', 'new', 'newer']))
+  })
+
+  it("won't strand an undelivered reply in another mailbox's conversation", async () => {
+    const { conversation, merge, postReply, otherMailbox, texts } = await setup()
+    const failed = await conversation('a')
+    const sameMailbox = await conversation('b')
+    const elsewhere = await conversation('c', { mailboxId: otherMailbox.id })
+    duringSend = async () => {
+      throw new Error('refused')
+    }
+    expect((await postReply(failed, 'undelivered', 'k')).status).toBe(502)
+    expect((await merge(elsewhere, failed)).status).toBe(409)
+    expect(await texts(elsewhere)).toEqual(['about c'])
+    // The other way round, and within one mailbox, the retry still works.
+    expect((await merge(failed, elsewhere)).status).toBe(200)
+    expect((await merge(sameMailbox, failed)).status).toBe(200)
+  })
+
+  it('still confirms a reply whose conversation is merged while it is being sent', async () => {
+    const { conversation, merge, postReply } = await setup()
+    const target = await conversation('a')
+    const source = await conversation('b')
+    duringSend = async () => expect((await merge(target, source)).status).toBe(200)
+    const res = await postReply(source, 'on its way', 'k')
+    expect(res.status).toBe(201)
+    expect(await res.json()).toMatchObject({ bodyText: 'on its way', deliveryStatus: 'sent' })
+  })
+
   it('only offers and accepts conversations with the same customer', async () => {
     const { conversation, merge, candidates, store, texts } = await setup()
     const target = await conversation('a')
@@ -286,6 +330,8 @@ describe('/api/v1/conversations/{id}/merge', () => {
     expect(await candidates(target)).toEqual([same])
     expect((await merge(target, other)).status).toBe(400)
     expect((await merge(target, spam)).status).toBe(404)
+    expect((await merge(spam, target)).status).toBe(404)
+    expect(await candidates(spam)).toBe(404)
     expect((await merge(target, target)).status).toBe(400)
     expect((await merge(target, 'nope')).status).toBe(400)
     expect(await texts(target)).toEqual(['about a'])

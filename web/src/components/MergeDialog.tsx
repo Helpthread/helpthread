@@ -23,7 +23,7 @@ export function MergeDialog({
 }: {
   conversation: { id: string; number: number; customerEmail: string }
   onClose: () => void
-  onMerged: (source: ConversationSummary) => void
+  onMerged: (source: ConversationSummary, merged: ConversationSummary) => void
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   /** `null` while loading. */
@@ -69,7 +69,7 @@ export function MergeDialog({
         )
         return
       }
-      onMerged(selected)
+      if (result.conversation !== undefined) onMerged(selected, result.conversation)
     })
   }
 

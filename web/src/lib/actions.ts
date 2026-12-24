@@ -178,13 +178,13 @@ export async function listMergeCandidatesAction(
 export async function mergeConversationAction(
   conversationId: string,
   sourceId: string,
-): Promise<ActionResult> {
+): Promise<ActionResult & { conversation?: ConversationSummary }> {
   if (!(await hasValidSession())) return UNAUTHORIZED_RESULT
   try {
-    await mergeConversation(conversationId, sourceId)
+    const conversation = await mergeConversation(conversationId, sourceId)
     revalidatePath(`/conversations/${conversationId}`)
     revalidatePath('/inbox/[folder]', 'page')
-    return { ok: true }
+    return { ok: true, conversation }
   } catch (error) {
     if (error instanceof ApiError) {
       return { ok: false, code: error.code, message: error.message }

@@ -490,7 +490,15 @@ The emptied conversation is retired: it answers `404` everywhere, as after §4d.
 one of its old messages lands in the merged conversation (threading.md §5).
 
 Only conversations with the same customer can be merged (`400` otherwise), because a customer can
-read everything sent in their own conversation. Spam can't be merged (`404`).
+read everything sent in their own conversation. Spam can't be merged, in either direction (`404`).
+
+`409 conflict` when the two belong to different mailboxes and the one named in the body has a reply
+that isn't recorded as sent. Retries send from the conversation's own mailbox, so moving that reply
+would strand it. Merging the other way round works.
+
+A merge sends no event of its own. Reopening a closed conversation sends
+`conversation.status_changed`, as it always does. An `Idempotency-Key` used in the emptied
+conversation is forgotten.
 
 ## 5. Security notes
 

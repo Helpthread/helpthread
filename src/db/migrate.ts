@@ -2224,7 +2224,6 @@ CREATE INDEX IF NOT EXISTS conversations_customer_email_normalized_idx
  */
 const MIGRATION_041_CONVERSATION_MERGE = `
 ALTER TABLE conversations ADD COLUMN merged_into_id uuid REFERENCES conversations(id);
-CREATE INDEX conversations_merged_into_idx ON conversations (merged_into_id) WHERE merged_into_id IS NOT NULL;
 `
 
 /**

@@ -381,7 +381,10 @@ export async function handleApproveDraft(
     return NOT_FOUND()
   }
 
-  const updated = await deps.store.getConversation(conversation.id, { includeDeleted: false })
+  // By thread, not by conversation: a merge (§4k) may have moved it meanwhile.
+  const updated = await deps.store.getConversationByThreadId(result.threadId, {
+    includeDeleted: false,
+  })
   const thread = updated?.threads.find((t) => t.id === result.threadId)
   if (updated == null || thread === undefined) {
     // Should be unreachable — approveDraft just reported a successful

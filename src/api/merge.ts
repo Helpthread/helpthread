@@ -27,10 +27,15 @@ async function mailboxIdsOf(agent: AgentRecord, deps: MergeDeps): Promise<string
   return (await deps.agentStore.listAgentMailboxIds(agent.id)) ?? []
 }
 
-async function canSee(id: string, mailboxIds: string[] | null, deps: MergeDeps): Promise<boolean> {
+/** Whether the Agent can see it and it isn't spam, which can't be merged either way. */
+async function canMerge(
+  id: string,
+  mailboxIds: string[] | null,
+  deps: MergeDeps,
+): Promise<boolean> {
   if (!isUuid(id)) return false
   const conversation = await deps.store.getConversation(id, { includeDeleted: false })
-  if (conversation === null) return false
+  if (conversation === null || conversation.status === 'spam') return false
   return (
     mailboxIds === null ||
     conversation.mailboxId === null ||
@@ -46,7 +51,7 @@ export async function handleListMergeCandidates(
 ): Promise<Response> {
   if (actingAgent === null) return noIdentity()
   const mailboxIds = await mailboxIdsOf(actingAgent, deps)
-  if (!(await canSee(id, mailboxIds, deps))) return notFound()
+  if (!(await canMerge(id, mailboxIds, deps))) return notFound()
   const conversations = await deps.store.listMergeCandidates(id, mailboxIds)
   return json(200, { conversations: conversations.map(toConversationSummaryJson) })
 }
@@ -60,7 +65,7 @@ export async function handleMergeConversation(
 ): Promise<Response> {
   if (actingAgent === null) return noIdentity()
   const mailboxIds = await mailboxIdsOf(actingAgent, deps)
-  if (!(await canSee(id, mailboxIds, deps))) return notFound()
+  if (!(await canMerge(id, mailboxIds, deps))) return notFound()
 
   const body = await parseJsonBody(request)
   const sourceId = body.ok
@@ -72,7 +77,7 @@ export async function handleMergeConversation(
   if (sourceId.toLowerCase() === id.toLowerCase()) {
     return apiError(400, 'validation_failed', "A conversation can't be merged into itself.")
   }
-  if (!(await canSee(sourceId, mailboxIds, deps))) return notFound()
+  if (!(await canMerge(sourceId, mailboxIds, deps))) return notFound()
 
   const merged = await deps.store.mergeConversation({
     targetId: id.toLowerCase(),
@@ -86,6 +91,13 @@ export async function handleMergeConversation(
       400,
       'validation_failed',
       'Only conversations with the same customer can be merged.',
+    )
+  }
+  if (merged === 'undelivered-reply') {
+    return apiError(
+      409,
+      'conflict',
+      "That conversation has a reply that hasn't been delivered, and it belongs to another mailbox. Open it and merge this one into it instead.",
     )
   }
   return json(200, toConversationSummaryJson(merged))

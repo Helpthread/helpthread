@@ -841,6 +841,10 @@ export interface ConversationStore {
    *
    * `null` when either is missing, deleted or spam. `'different-customer'`
    * because a customer can read everything sent in their own conversation.
+   * `'undelivered-reply'` when the source has a reply that isn't recorded as
+   * sent and the target belongs to another mailbox: a retry looks up the
+   * mailbox through the conversation, so it could no longer go out from the
+   * address it was written for.
    */
   mergeConversation(input: {
     targetId: string
@@ -848,7 +852,7 @@ export interface ConversationStore {
     agentId: string
     /** From address recorded on the note left in the target. */
     supportAddress: string
-  }): Promise<ConversationSummary | null | 'different-customer'>
+  }): Promise<ConversationSummary | null | 'different-customer' | 'undelivered-reply'>
 
   /**
    * Replace a conversation's whole tag set — the write path behind `PUT
@@ -2267,8 +2271,9 @@ export function createConversationStore(db: Db): ConversationStore {
           subject: string
           customer: string
           status: string
+          mailbox_id: string | null
         }>(
-          `SELECT id, number, subject, status, ${NORMALIZED('customer_email')} AS customer
+          `SELECT id, number, subject, status, mailbox_id, ${NORMALIZED('customer_email')} AS customer
            FROM conversations WHERE id IN ($1, $2) AND status NOT IN ('deleted', 'spam')
            ORDER BY id FOR UPDATE`,
           [targetId, sourceId],
@@ -2278,11 +2283,20 @@ export function createConversationStore(db: Db): ConversationStore {
         if (target === undefined || source === undefined || targetId === sourceId) return null
         if (target.customer !== source.customer) return 'different-customer'
 
-        // A key is unique within its conversation. The source's id keeps the
-        // moved ones apart from the target's.
+        if (target.mailbox_id !== source.mailbox_id) {
+          const undelivered = await tx.query(
+            `SELECT 1 FROM threads
+             WHERE conversation_id = $1 AND delivery_status IN ('pending', 'failed') LIMIT 1`,
+            [sourceId],
+          )
+          if (undelivered.length > 0) return 'undelivered-reply'
+        }
+
+        // A key only means something to whoever sent it to the source, which
+        // answers 404 from now on. Kept, it could match a key someone chooses
+        // for a new reply in the target, which would then never be sent.
         await tx.query(
-          `UPDATE threads SET conversation_id = $1::uuid, idempotency_key = $2::text || ':' || idempotency_key
-           WHERE conversation_id = $2::uuid`,
+          'UPDATE threads SET conversation_id = $1, idempotency_key = NULL WHERE conversation_id = $2',
           [targetId, sourceId],
         )
         await tx.query(
@@ -2294,15 +2308,12 @@ export function createConversationStore(db: Db): ConversationStore {
            FROM conversations s WHERE t.id = $1 AND s.id = $2`,
           [targetId, sourceId],
         )
-        // Also what was merged into the source earlier, so following
-        // merged_into_id never takes more than one step.
+        // What was merged into the source earlier keeps pointing at it. Changing
+        // those rows here could deadlock with mail following them (ingest.ts).
         await tx.query(
-          'UPDATE conversations SET merged_into_id = $1 WHERE id = $2 OR merged_into_id = $2',
+          `UPDATE conversations SET status = 'deleted', snoozed_until = NULL, merged_into_id = $1
+           WHERE id = $2`,
           [targetId, sourceId],
-        )
-        await tx.query(
-          "UPDATE conversations SET status = 'deleted', snoozed_until = NULL WHERE id = $1",
-          [sourceId],
         )
         await appendThreadInTx(tx, targetId, {
           direction: 'note',
