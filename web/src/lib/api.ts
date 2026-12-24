@@ -342,7 +342,7 @@ export function createSavedReply(
 export function patchSavedReply(
   mailboxId: string,
   replyId: string,
-  input: { name: string; bodyText?: string; bodyHtml?: null },
+  input: { name?: string; bodyText?: string; bodyHtml?: null },
 ): Promise<SavedReply> {
   return request(`/api/v1/mailboxes/${segment(mailboxId)}/saved-replies/${segment(replyId)}`, {
     method: 'PATCH',

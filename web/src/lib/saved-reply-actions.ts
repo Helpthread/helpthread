@@ -41,7 +41,7 @@ export async function createSavedReplyAction(
 export async function patchSavedReplyAction(
   mailboxId: string,
   replyId: string,
-  input: { name: string; bodyText?: string; bodyHtml?: null },
+  input: { name?: string; bodyText?: string; bodyHtml?: null },
 ): Promise<SavedReplyActionResult> {
   return run(mailboxId, () => patchSavedReply(mailboxId, replyId, input))
 }

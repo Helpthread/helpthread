@@ -186,25 +186,34 @@ function SavedReplyForm({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const textChanged = bodyText !== savedReply?.bodyText
   const canSave =
     !saving &&
     name.trim().length > 0 &&
     name.trim().length <= MAX_NAME_LENGTH &&
-    bodyText.trim().length > 0 &&
+    (!textChanged || bodyText.trim().length > 0) &&
     bodyText.length <= MAX_BODY_LENGTH
 
   async function save(): Promise<void> {
+    const nameChanged = name.trim() !== savedReply?.name
+    if (!nameChanged && !textChanged) {
+      onDone()
+      return
+    }
     setSaving(true)
     setError(null)
-    const input = { name: name.trim(), bodyText }
     const result = await (savedReply === null
-      ? createSavedReplyAction(mailboxId, input)
+      ? createSavedReplyAction(mailboxId, { name: name.trim(), bodyText })
       : patchSavedReplyAction(
           mailboxId,
           savedReply.id,
-          // Changed text would leave a stored HTML version saying something
-          // else, so clear it. A rename leaves the body alone.
-          bodyText === savedReply.bodyText ? { name: input.name } : { ...input, bodyHtml: null },
+          // Send only what changed, so another admin's edit to the other field
+          // survives. Changed text would leave a stored HTML version saying
+          // something else, so clear it.
+          {
+            ...(nameChanged ? { name: name.trim() } : {}),
+            ...(textChanged ? { bodyText, bodyHtml: null } : {}),
+          },
         )
     ).catch(() => null)
     setSaving(false)
@@ -223,47 +232,49 @@ function SavedReplyForm({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 560 }}>
-      <div>
-        <label htmlFor="ht-saved-reply-name" style={LABEL_STYLE}>
-          Name
-        </label>
-        <TextInput
-          id="ht-saved-reply-name"
-          value={name}
-          onChange={(event: { target: { value: string } }) => setName(event.target.value)}
-          placeholder="Reset password"
-        />
-        {name.trim().length > MAX_NAME_LENGTH && (
-          <div style={{ marginTop: 4, fontSize: 12, color: 'var(--ht-critical)' }}>
-            Names are limited to 200 characters.
-          </div>
-        )}
-      </div>
-      <div>
-        <label htmlFor="ht-saved-reply-body" style={LABEL_STYLE}>
-          Reply
-        </label>
-        <textarea
-          id="ht-saved-reply-body"
-          value={bodyText}
-          onChange={(event) => setBodyText(event.target.value)}
-          rows={8}
-          maxLength={MAX_BODY_LENGTH}
-          style={{
-            width: '100%',
-            boxSizing: 'border-box',
-            resize: 'vertical',
-            font: 'inherit',
-            fontSize: 14,
-            lineHeight: 1.6,
-            color: 'var(--ht-ink)',
-            background: 'var(--ht-bg)',
-            border: '1px solid var(--ht-divider)',
-            borderRadius: 'var(--ht-radius-sm)',
-            padding: '8px 10px',
-          }}
-        />
-      </div>
+      <fieldset disabled={saving} style={{ display: 'contents' }}>
+        <div>
+          <label htmlFor="ht-saved-reply-name" style={LABEL_STYLE}>
+            Name
+          </label>
+          <TextInput
+            id="ht-saved-reply-name"
+            value={name}
+            onChange={(event: { target: { value: string } }) => setName(event.target.value)}
+            placeholder="Reset password"
+          />
+          {name.trim().length > MAX_NAME_LENGTH && (
+            <div style={{ marginTop: 4, fontSize: 12, color: 'var(--ht-critical)' }}>
+              Names are limited to 200 characters.
+            </div>
+          )}
+        </div>
+        <div>
+          <label htmlFor="ht-saved-reply-body" style={LABEL_STYLE}>
+            Reply
+          </label>
+          <textarea
+            id="ht-saved-reply-body"
+            value={bodyText}
+            onChange={(event) => setBodyText(event.target.value)}
+            rows={8}
+            maxLength={MAX_BODY_LENGTH}
+            style={{
+              width: '100%',
+              boxSizing: 'border-box',
+              resize: 'vertical',
+              font: 'inherit',
+              fontSize: 14,
+              lineHeight: 1.6,
+              color: 'var(--ht-ink)',
+              background: 'var(--ht-bg)',
+              border: '1px solid var(--ht-divider)',
+              borderRadius: 'var(--ht-radius-sm)',
+              padding: '8px 10px',
+            }}
+          />
+        </div>
+      </fieldset>
       {error !== null && (
         <div role="alert" style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ht-critical)' }}>
           {error}
