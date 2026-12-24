@@ -29,6 +29,8 @@ const MAX_ADDRESS_LENGTH = 254
 /** One bare address: no display name, no list, nothing a mail header could be split on. */
 const ADDRESS = /^[^\s\p{Cc}@,;:<>()"\\]+@[^\s\p{Cc}@,;:<>()"\\]+\.[^\s\p{Cc}@,;:<>()"\\]+$/u
 
+const NO_ORIGINAL = 'forwardOf must name a conversation you have access to.'
+
 const invalid = (message: string) => apiError(400, 'validation_failed', message)
 
 /**
@@ -109,13 +111,15 @@ export async function handleCreateConversation(
 
   let message = written
   let forwardedFrom: string | undefined
-  if (raw.forwardOf !== undefined) {
+  // A retry sends what the first attempt stored, so it needs nothing more from
+  // the original, which may have changed or been deleted since.
+  if (raw.forwardOf !== undefined && earlier === null) {
     const original =
       typeof raw.forwardOf === 'string' && isUuid(raw.forwardOf)
         ? await deps.store.getConversation(raw.forwardOf, { includeDeleted: false })
         : null
     if (original === null || (original.mailboxId !== null && !canUse(original.mailboxId))) {
-      return invalid('forwardOf must name a conversation you have access to.')
+      return invalid(NO_ORIGINAL)
     }
     message = { ...written, ...withForwardedConversation(written, original) }
     forwardedFrom = original.id
@@ -168,6 +172,8 @@ export async function handleCreateConversation(
     )
   }
   if (!result.ok && result.reason !== 'send-failed') {
+    // Deleted while this request ran. Nothing was stored or sent.
+    if (forwardedFrom !== undefined) return invalid(NO_ORIGINAL)
     return apiError(404, 'not_found', 'This conversation was deleted.')
   }
 

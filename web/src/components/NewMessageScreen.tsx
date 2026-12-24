@@ -54,9 +54,6 @@ export interface ForwardSource {
   id: string
   number: number
   subject: string
-  /** How many of its messages the recipient will get. */
-  messageCount: number
-  hasAttachments: boolean
 }
 
 /** Answers that mean a first attempt stored nothing. After any other, it may have. */
@@ -405,12 +402,9 @@ export function NewMessageScreen({
 
         {forward !== null && (
           <p style={{ margin: '10px 0 0', fontSize: 12.5, color: 'var(--ht-ink-muted)' }}>
-            {forward.messageCount === 1
-              ? 'The message from this conversation is'
-              : `The ${forward.messageCount} messages from this conversation are`}{' '}
-            added below yours. Internal notes and drafts aren&apos;t included
-            {forward.hasAttachments ? ', and neither are attachments' : ''}. Answers come back as a
-            new conversation, which the customer can&apos;t see.
+            The messages in this conversation are added below yours. Internal notes, drafts,
+            attachments and mail from anyone but the customer aren&apos;t included. Answers come
+            back as a new conversation, which the customer can&apos;t see.
           </p>
         )}
 

@@ -4,19 +4,32 @@
  *
  * Everything is quoted as plain text, also in the HTML part. The recipient is
  * outside the conversation, so what they get has to be exactly what the
- * customer could see: internal notes, drafts and messages that were never
- * delivered are left out.
+ * customer could see: internal notes, drafts, messages that were never
+ * delivered and mail from anyone else are left out.
  */
 
 import type { StoredThread } from '../store/conversations.js'
 
-/** The messages a forward includes, oldest first. */
-export function forwardableThreads(threads: StoredThread[]): StoredThread[] {
-  return threads.filter(
+const normalized = (address: string) => address.trim().normalize('NFC').toLowerCase()
+
+/**
+ * The messages a forward includes, oldest first. Someone else can answer into
+ * a conversation (they were sent the customer's copy), and the customer never
+ * sees that mail either (specs/api/customer-conversations-v1.md §4c).
+ */
+function forwardableThreads(conversation: ForwardedConversation): StoredThread[] {
+  const customer = normalized(conversation.customerEmail)
+  return conversation.threads.filter(
     (thread) =>
-      thread.direction === 'inbound' ||
+      (thread.direction === 'inbound' && normalized(thread.fromAddress) === customer) ||
       (thread.direction === 'outbound' && thread.deliveryStatus === 'sent'),
   )
+}
+
+interface ForwardedConversation {
+  subject: string
+  customerEmail: string
+  threads: StoredThread[]
 }
 
 const ENTITIES: Record<string, string> = {
@@ -66,12 +79,12 @@ function escapeHtml(text: string): string {
 /** Add the forwarded conversation below `message`. The HTML part stays absent when the Agent wrote none. */
 export function withForwardedConversation(
   message: { text: string; html?: string },
-  conversation: { subject: string; threads: StoredThread[] },
+  conversation: ForwardedConversation,
 ): { text: string; html?: string } {
   const quoted = [
     '---------- Forwarded conversation ----------',
     `Subject: ${conversation.subject}`,
-    ...forwardableThreads(conversation.threads).map((thread) => {
+    ...forwardableThreads(conversation).map((thread) => {
       const body = thread.bodyText?.trim() || textFromHtml(thread.bodyHtml ?? '').trim()
       return `\nFrom: ${thread.fromAddress}\nDate: ${thread.createdAt.toUTCString()}\n\n${body}`
     }),

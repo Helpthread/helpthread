@@ -486,9 +486,12 @@ Body: `{ mailboxId, to, subject, text, html?, thenSetStatus?, forwardOf? }`
 - `text`, `html`, `thenSetStatus`: as in §4a.
 - `forwardOf`: the id of a conversation to forward. Its messages are written out, as plain
   text and oldest first, below `text` (and `html`, when given). Only what the customer could
-  see is included: never notes, drafts or undelivered messages. Attachments are not sent.
+  see is included: never notes, drafts, undelivered messages or mail from anyone but the
+  customer. Attachments are not sent.
   The recipient answers in the new conversation, not the original, and the original gets a
-  note saying who it was forwarded to. `400` if the Agent has no access to it.
+  note saying who it was forwarded to. `400` if the Agent has no access to it. A retry sends
+  the copy the first request stored and ignores this field, even if the original was deleted
+  or the Agent has lost access to it since; access to the sending mailbox is still needed.
 
 `201 { conversationId, number, thread: ThreadView }`. The conversation is assigned to the
 Agent who started it. The message is sent the way a reply is, with the reply token in both

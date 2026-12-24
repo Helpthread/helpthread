@@ -6,20 +6,8 @@ export const metadata = { title: 'New message · Helpthread' }
 
 async function forwardSource(id: string): Promise<ForwardSource> {
   try {
-    const { number, subject, threads } = await getConversation(id)
-    // The same messages the engine includes (src/mail/forward.ts).
-    const included = threads.filter(
-      (thread) =>
-        thread.direction === 'inbound' ||
-        (thread.direction === 'outbound' && thread.deliveryStatus === 'sent'),
-    )
-    return {
-      id,
-      number,
-      subject,
-      messageCount: included.length,
-      hasAttachments: included.some((thread) => thread.attachments.length > 0),
-    }
+    const { number, subject } = await getConversation(id)
+    return { id, number, subject }
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) notFound()
     throw error

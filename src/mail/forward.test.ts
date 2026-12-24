@@ -11,7 +11,10 @@ function quoted(bodyHtml: string): string {
     bodyText: null,
     bodyHtml,
   } as StoredThread
-  const { text } = withForwardedConversation({ text: 'x' }, { subject: 's', threads: [thread] })
+  const { text } = withForwardedConversation(
+    { text: 'x' },
+    { subject: 's', customerEmail: 'Sam@Customer.test', threads: [thread] },
+  )
   return text.slice(text.indexOf('GMT') + 3).trim()
 }
 

@@ -624,6 +624,7 @@ export interface ConversationStore {
    * transaction, when no such row exists yet: how an Agent starts one
    * (§4j). A row that is already there is left alone, so a retry with the
    * same id and idempotency key lands on the message the first call stored.
+   * With `forwardedFrom`, nothing is created when that conversation is gone.
    */
   appendThread(
     conversationId: string,
@@ -1636,6 +1637,16 @@ export function createConversationStore(db: Db): ConversationStore {
       return db.transaction(async (tx) => {
         if (options?.startConversation !== undefined) {
           const start = options.startConversation
+          if (start.forwardedFrom !== undefined) {
+            // Held until the note below is in, so nothing is forwarded from a
+            // conversation that can't record it.
+            const [original] = await tx.query<{ status: string }>(
+              'SELECT status FROM conversations WHERE id = $1 FOR UPDATE',
+              [start.forwardedFrom],
+            )
+            if (original === undefined) return { ok: false, reason: 'not-found' }
+            if (original.status === 'deleted') return { ok: false, reason: 'deleted' }
+          }
           const [inserted] = await tx.query<{ number: number }>(
             `INSERT INTO conversations (id, subject, customer_email, mailbox_id, assignee_agent_id)
              VALUES ($1, $2, $3, $4, $5)

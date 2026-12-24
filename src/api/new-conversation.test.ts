@@ -336,6 +336,12 @@ describe('POST /api/v1/conversations', () => {
         )
       expect((await post('notes', { text: 'SECRET NOTE' })).status).toBe(201)
       expect((await post('replies', { text: 'On its way' }, 'r1')).status).toBe(201)
+      await ctx.store.appendThread(original, {
+        direction: 'inbound',
+        messageId: null,
+        fromAddress: 'someone-else@other.test',
+        bodyText: 'SECRET FROM A THIRD PARTY',
+      })
       refuse = true
       expect((await post('replies', { text: 'NEVER ARRIVED' }, 'r2')).status).toBe(502)
       refuse = false
@@ -374,7 +380,33 @@ describe('POST /api/v1/conversations', () => {
           bodyText: `Forwarded to jordan@customer.test in conversation #${number}.`,
         },
       ])
-      expect(threads).toHaveLength(5)
+      expect(threads).toHaveLength(6)
+    })
+
+    it('a retry sends the stored copy, even when the original is gone', async () => {
+      const { start, original, store, count } = await withOriginal()
+      refuse = true
+      const first = (await (await start({ forwardOf: original })).json()) as Created
+      refuse = false
+      await store.deleteConversation(original)
+
+      const again = await start({ forwardOf: original })
+      expect(again.status).toBe(201)
+      expect(((await again.json()) as Created).conversationId).toBe(first.conversationId)
+      expect(sent.at(-1)?.text).toContain('It is <broken>')
+      expect(await count()).toBe(2)
+    })
+
+    it('forwards nothing when the original is deleted while it runs', async () => {
+      const { start, original, store, count } = await withOriginal()
+      const append = store.appendThread
+      store.appendThread = async (...args) => {
+        await store.deleteConversation(original)
+        return append(...args)
+      }
+      expect((await start({ forwardOf: original })).status).toBe(400)
+      expect(await count()).toBe(1)
+      expect(sent).toHaveLength(0)
     })
 
     it("refuses a conversation the Agent can't see", async () => {
