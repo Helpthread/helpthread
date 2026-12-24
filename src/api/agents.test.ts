@@ -855,8 +855,8 @@ describe('Agents & Authentication API', () => {
         const email = 'self4@example.test'
         const self = await createActiveAgent(agentStore, { email, role })
         await agentStore.setPassword(self.id, hashPassword('current-password'))
-        const change = (body: Record<string, unknown>) =>
-          api(req('POST', `/api/v1/agents/${self.id}/password`, { agentId: self.id, body }))
+        const change = (body: Record<string, unknown>, id = self.id) =>
+          api(req('POST', `/api/v1/agents/${id}/password`, { agentId: self.id, body }))
         const signIn = async (password: string) =>
           (
             await api(
@@ -868,6 +868,7 @@ describe('Agents & Authentication API', () => {
         const password = 'brand-new-password'
 
         expect((await change({ password })).status).toBe(400)
+        expect((await change({ password }, self.id.toUpperCase())).status).toBe(400)
         expect((await change({ password, currentPassword: 'wrong-password' })).status).toBe(403)
         expect((await change({ password, currentPassword: 'x'.repeat(257) })).status).toBe(403)
         expect(await signIn('current-password')).toBe(200)
@@ -877,6 +878,28 @@ describe('Agents & Authentication API', () => {
         expect(await signIn('current-password')).toBe(401)
       },
     )
+
+    it('409s, keeping the newer password, when it changes while the current one is checked', async () => {
+      const { api, agentStore } = await freshApi()
+      const self = await createActiveAgent(agentStore, { email: 'self6@example.test' })
+      await agentStore.setPassword(self.id, hashPassword('current-password'))
+      const reset = hashPassword('admin-reset-password')
+      const read = agentStore.getPasswordIdentity
+      agentStore.getPasswordIdentity = async (id) => {
+        const identity = await read(id)
+        await agentStore.setPassword(id, reset)
+        return identity
+      }
+
+      const res = await api(
+        req('POST', `/api/v1/agents/${self.id}/password`, {
+          agentId: self.id,
+          body: { password: 'brand-new-password', currentPassword: 'current-password' },
+        }),
+      )
+      expect(res.status).toBe(409)
+      expect((await read(self.id))?.secretHash).toBe(reset)
+    })
 
     it("admin may reset someone else's password", async () => {
       const { api, agentStore } = await freshApi()

@@ -214,6 +214,9 @@ export interface AgentStore {
    */
   setPassword(agentId: string, passwordHash: string): Promise<void>
 
+  /** Replace a password only while it is still the one the caller checked. `false`, changing nothing, when it has been set to something else since. */
+  replacePassword(agentId: string, checkedHash: string, passwordHash: string): Promise<boolean>
+
   /** The Agent's `password` identity, if any — `{ agentId, secretHash }` or `null`. */
   getPasswordIdentity(agentId: string): Promise<PasswordIdentity | null>
 
@@ -568,6 +571,16 @@ export function createAgentStore(db: Db): AgentStore {
       if (rows.length === 0) {
         throw new Error(`setPassword: no agent with id ${agentId}`)
       }
+    },
+
+    async replacePassword(agentId, checkedHash, passwordHash) {
+      const rows = await db.query<{ agent_id: string }>(
+        `UPDATE agent_auth_identities SET secret_hash = $3, updated_at = now()
+         WHERE agent_id = $1 AND provider = 'password' AND secret_hash = $2
+         RETURNING agent_id`,
+        [agentId, checkedHash, passwordHash],
+      )
+      return rows.length > 0
     },
 
     async getPasswordIdentity(agentId) {

@@ -324,7 +324,7 @@ throughout, extensible without breaking clients.
 - **`POST /api/v1/agents/{id}/password`** (self, or admin reset)
   `{ password, currentPassword? }` → sets/replaces the `password` identity's hash. **Changing
   your own password, admins included, requires `currentPassword`** (`400` when missing, `403`
-  when wrong), so a stolen session alone cannot set one. An admin resetting someone else's
+  when wrong, `409` when it is replaced while being checked), so a stolen session alone cannot set one. An admin resetting someone else's
   sends only `password`. **Refused (`409`) for an `invited` Agent** —
   a password on a record whose status gates login off would be an unusable credential with an
   invite token still armed against it; the invite path sets the first password atomically

@@ -641,7 +641,8 @@ export async function handleSetAgentPassword(
   if (!isUuid(id)) return NOT_FOUND()
 
   const isAdmin = actingAgent.role === 'admin'
-  const isSelf = actingAgent.id === id
+  // The database matches a UUID in any letter case, so this has to as well.
+  const isSelf = actingAgent.id === id.toLowerCase()
   if (!isAdmin && !isSelf) {
     return apiError(403, 'forbidden', 'You may only change your own password.')
   }
@@ -677,6 +678,14 @@ export async function handleSetAgentPassword(
     ) {
       return apiError(403, 'forbidden', "That isn't your current password.")
     }
+    const replaced = await deps.store.replacePassword(
+      id,
+      identity.secretHash,
+      hashPassword(password),
+    )
+    return replaced
+      ? noContent()
+      : apiError(409, 'conflict', 'The password was changed in the meantime. Please try again.')
   }
 
   await deps.store.setPassword(id, hashPassword(password))
