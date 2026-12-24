@@ -41,7 +41,9 @@ another product's packaging—defines what belongs in core and what is paid.
 - **Manage → Modules** — Installed (activate/deactivate, license key, in-place update with
   visible ops log) + Directory (browse/install). The directory ships with search and
   filtering from day one. *Marketplace
-  phase (see the [legal guide](../../legal/README.md)); the §7-exception boundary gates external modules.*
+  phase (see the [legal guide](../../legal/README.md)); the §7-exception boundary gates external modules.
+  Built: installed list with a log per install, directory, install, remove. Not built: updating in
+  place, and deactivating without removing.*
 - **Manage → Logs** — Outgoing Emails (delivery ledger incl. invite sends), Users
   (login/audit events with IP), Fetch Errors, App Logs. *Deferred; implies an audit-log
   increment ( spec §11 deferred it knowingly).*

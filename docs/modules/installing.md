@@ -3,7 +3,12 @@
 Once [hosting and a license key](./hosting-and-license.md) are connected,
 Helpthread can install a marketplace module for you: it creates a project in
 your Vercel team, deploys the module there, and checks it before sending it any
-events. This page covers the API. All of it is for admin Agents only.
+events. Admins can do all of this
+under **Manage → Modules**. This page covers the API behind it, which is for admin
+Agents only.
+
+The module's production address is public even if your Vercel team protects new
+projects by default, because Helpthread has to reach it.
 
 ## Finding a module
 
@@ -42,11 +47,15 @@ Get a `stepUpToken` as described in
 
 ```json
 {
+  "teamId": "team_...",
   "settings": { "ANTHROPIC_API_KEY": "..." },
   "allowTriage": false,
   "stepUpToken": "..."
 }
 ```
+
+`teamId` is optional. Send the Vercel team you expect, and the install is refused
+if a different one is connected.
 
 `allowTriage` must be `true` for a module that changes tags and status. The
 answer is `202` with the new install. The work happens in the background, on the
@@ -59,6 +68,7 @@ the encrypted copy stays in Helpthread's database with the failed job.
 | Answer | Meaning |
 |---|---|
 | `409 hosting_required`, `409 license_required` | Connect that first |
+| `409 hosting_changed` | The connected Vercel team isn't the `teamId` you sent |
 | `409 already_installed` | The module is active, being installed, or not yet switched off after a removal or failure. Remove it first |
 | `409 release_refused` | The marketplace wouldn't provide it. Usually the license key doesn't cover it |
 | `409 release_unusable` | The release failed a signature or packaging check |
@@ -94,9 +104,13 @@ and drafts already written, stay.
 its project is gone: its Vercel team is no longer connected, or the install
 stopped while the project was being created. Look in Vercel for a project named
 `ht-module-{slug}-` and the first eight characters of the install's `id`, and
-delete it yourself. If a removal seems stuck,
-connect the same Vercel team with a new token if the old one stopped working,
-then send the removal again.
+delete it yourself, but only if it was created when you started that install.
+If you aren't sure it's the module's, leave it.
+
+Until the status is `removed`, the module's Assistant and webhook may still be on.
+Helpthread retries a removal a few times, then stops. If it still says `removing`
+after an hour, send it again. You can also send it again sooner. If the old Vercel token stopped working, first
+connect the same team with a new one.
 
 ## Not yet possible
 

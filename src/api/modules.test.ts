@@ -661,6 +661,16 @@ describe('Module setup API', () => {
     expect(await t.installs.list()).toHaveLength(0)
   })
 
+  it('refuses an install meant for a different Vercel team', async () => {
+    const t = await ready()
+    const other = await t.install({ teamId: 'team_other' })
+    expect([other.status, other.json.error.code]).toEqual([409, 'hosting_changed'])
+    expect(await t.installs.list()).toHaveLength(0)
+    expect((await t.install({ teamId: HOSTING.teamId, settings: { AI_KEY: 'sk' } })).status).toBe(
+      202,
+    )
+  })
+
   it('does not replace hosting under an install that started while Vercel was being asked', async () => {
     const t = await ready()
     const before = await t.connections.getActive()

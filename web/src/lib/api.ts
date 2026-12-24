@@ -39,6 +39,7 @@ import type {
   Agent,
   AgentRole,
   AuthProviderDescriptor,
+  CatalogModule,
   ConnectedMailbox,
   ConversationDetail,
   ConversationFolder,
@@ -50,6 +51,10 @@ import type {
   ImapConnectionInput,
   ImapMailboxConfigView,
   MailboxSummary,
+  ModuleInstall,
+  ModuleInstallEvent,
+  ModuleRelease,
+  ModuleSetup,
   SelfAgent,
   ThreadView,
 } from './api-types'
@@ -86,6 +91,10 @@ export class ApiError extends Error {
 
 /** Upstream fetch timeout — a hung API must fail fast, not hang the render. */
 const REQUEST_TIMEOUT_MS = 15_000
+/** Connecting Vercel waits on a check the engine gives Vercel 30 seconds to answer. */
+const HOSTING_TIMEOUT_MS = 35_000
+/** Reading a release, or installing it, waits on three marketplace requests the engine gives 14 seconds each. */
+const RELEASE_TIMEOUT_MS = 45_000
 
 /**
  * Where the engine is. In a single-project deployment it is mounted at this
@@ -190,6 +199,7 @@ async function request<T>(
     headers?: Record<string, string>
     /** Attach `X-Helpthread-Agent-Id` from the verified session cookie — see the module doc. */
     actingAgent?: boolean
+    timeoutMs?: number
   } = {},
 ): Promise<T> {
   const { baseUrl, token } = config()
@@ -221,7 +231,7 @@ async function request<T>(
     cache: 'no-store',
     // Bound every call so a hung upstream fails fast (→ error boundary /
     // action network-error) rather than hanging the server render.
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(init.timeoutMs ?? REQUEST_TIMEOUT_MS),
   })
 
   if (response.status === 204) {
@@ -525,4 +535,111 @@ export function getMailboxImapConfig(mailboxId: string): Promise<ImapMailboxConf
  */
 export function gmailBeginConnect(): Promise<GmailBeginConnectResult> {
   return request('/api/v1/inbound/gmail/connect', { method: 'POST' })
+}
+
+// --- Modules (docs/modules/hosting-and-license.md, docs/modules/installing.md) ---
+// Admin-only, acting-Agent header REQUIRED. Every change also needs a step-up
+// token minted for that one operation, see `module-actions.ts`.
+
+/** `POST /api/v1/auth/step-up/password` — confirm the signed-in Agent's password for one named operation. */
+export async function stepUpWithPassword(password: string, operation: string): Promise<string> {
+  const { stepUpToken } = await request<{ stepUpToken: string }>('/api/v1/auth/step-up/password', {
+    method: 'POST',
+    body: { password, operation },
+    actingAgent: true,
+  })
+  return stepUpToken
+}
+
+export function getModuleSetup(): Promise<ModuleSetup> {
+  return request('/api/v1/modules/setup', { actingAgent: true })
+}
+
+export function putModuleHosting(input: {
+  teamId: string
+  token: string
+  stepUpToken: string
+}): Promise<unknown> {
+  return request('/api/v1/modules/hosting', {
+    method: 'PUT',
+    body: input,
+    actingAgent: true,
+    timeoutMs: HOSTING_TIMEOUT_MS,
+  })
+}
+
+export function deleteModuleHosting(stepUpToken: string): Promise<void> {
+  return request('/api/v1/modules/hosting', {
+    method: 'DELETE',
+    body: { stepUpToken },
+    actingAgent: true,
+  })
+}
+
+export function putModuleLicense(input: {
+  licenseKey: string
+  stepUpToken: string
+}): Promise<unknown> {
+  return request('/api/v1/modules/license', { method: 'PUT', body: input, actingAgent: true })
+}
+
+export function deleteModuleLicense(stepUpToken: string): Promise<void> {
+  return request('/api/v1/modules/license', {
+    method: 'DELETE',
+    body: { stepUpToken },
+    actingAgent: true,
+  })
+}
+
+export async function listCatalogModules(): Promise<CatalogModule[]> {
+  const { modules } = await request<{ modules: CatalogModule[] }>('/api/v1/modules/catalog', {
+    actingAgent: true,
+  })
+  return modules
+}
+
+function releasePath(slug: string, version: string): string {
+  return `/api/v1/modules/catalog/${segment(slug)}/releases/${segment(version)}`
+}
+
+export function getModuleRelease(slug: string, version: string): Promise<ModuleRelease> {
+  return request(releasePath(slug, version), { actingAgent: true, timeoutMs: RELEASE_TIMEOUT_MS })
+}
+
+export async function postModuleInstall(
+  slug: string,
+  version: string,
+  input: {
+    teamId: string
+    settings: Record<string, string>
+    allowTriage: boolean
+    stepUpToken: string
+  },
+): Promise<ModuleInstall> {
+  const { install } = await request<{ install: ModuleInstall }>(
+    `${releasePath(slug, version)}/install`,
+    { method: 'POST', body: input, actingAgent: true, timeoutMs: RELEASE_TIMEOUT_MS },
+  )
+  return install
+}
+
+export async function listModuleInstalls(): Promise<ModuleInstall[]> {
+  const { installs } = await request<{ installs: ModuleInstall[] }>('/api/v1/modules/installs', {
+    actingAgent: true,
+  })
+  return installs
+}
+
+export function getModuleInstall(
+  id: string,
+): Promise<{ install: ModuleInstall; events: ModuleInstallEvent[] }> {
+  return request(`/api/v1/modules/installs/${segment(id)}`, { actingAgent: true })
+}
+
+export function deleteModuleInstall(id: string, stepUpToken: string): Promise<unknown> {
+  return request(`/api/v1/modules/installs/${segment(id)}`, {
+    method: 'DELETE',
+    body: { stepUpToken },
+    actingAgent: true,
+  })
 }

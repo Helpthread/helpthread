@@ -16,7 +16,7 @@
  * `Manage ▾` is the **global-admin scope's** entry point — admins only, the
  * whole trigger, not just its entries (a non-admin reaches per-mailbox
  * settings via the folder rail's gear icon instead). It carries Settings,
- * Team (Agents), and Mailboxes (HT-101: the connected-mailbox LIST —
+ * Team (Agents), Modules, and Mailboxes (HT-101: the connected-mailbox LIST —
  * per-mailbox connection settings are Mailbox-scoped instead, the folder
  * rail's gear, never here — specs/ui/admin-ia.md §1). Keyboard shortcuts
  * lives under Settings now (`SettingsScreen`), not here. The avatar menu is
@@ -261,6 +261,14 @@ export function TopBar({
               }}
             >
               Mailboxes
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                setOpenMenu(null)
+                router.push('/manage/modules')
+              }}
+            >
+              Modules
             </MenuItem>
           </DropdownMenu>
         </div>

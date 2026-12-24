@@ -269,7 +269,7 @@ function validateSettings(
   return missing === undefined ? settings : `${missing.name} is required.`
 }
 
-/** `POST /api/v1/modules/catalog/{slug}/releases/{version}/install`. Body: `settings`, `allowTriage`, `stepUpToken`. */
+/** `POST /api/v1/modules/catalog/{slug}/releases/{version}/install`. Body: `settings`, `allowTriage`, `stepUpToken` and, optionally, `teamId`: the Vercel team the admin was shown. */
 export async function handleInstallModule(
   release: { slug: string; version: string },
   actingAgent: AgentRecord | null,
@@ -286,6 +286,14 @@ export async function handleInstallModule(
 
   const connection = await deps.connections.getActive()
   if (connection === null) return HOSTING_REQUIRED()
+  // The transaction below refuses if the connection changes after this.
+  if (auth.body.teamId !== undefined && auth.body.teamId !== connection.teamId) {
+    return apiError(
+      409,
+      'hosting_changed',
+      'A different Vercel team is connected now. Reload and check the team before installing.',
+    )
+  }
   const license = await deps.license.getDisplayInfo()
   if (license === null) return LICENSE_REQUIRED()
   const details = await loadRelease(release, deps)
