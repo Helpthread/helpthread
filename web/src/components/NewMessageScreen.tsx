@@ -78,7 +78,13 @@ function writeSaved(storageKey: string, saved: SavedMessage | null): void {
     if (saved === null) window.localStorage.removeItem(storageKey)
     else window.localStorage.setItem(storageKey, JSON.stringify(saved))
   } catch {
-    // Not kept. It is still on screen.
+    // Not kept. It is still on screen. An older copy has to go: after a reload
+    // its key could be sent again with other words.
+    try {
+      window.localStorage.removeItem(storageKey)
+    } catch {
+      // Storage is blocked, so nothing was ever kept.
+    }
   }
 }
 
@@ -169,7 +175,7 @@ export function NewMessageScreen({
       setSubject(saved.subject)
       if (bodyRef.current !== null) bodyRef.current.textContent = saved.text
       setTextLength(saved.text.length)
-      if (saved.attempt !== undefined) {
+      if (saved.attempt) {
         setAttempt(saved.attempt)
         setMailboxId(saved.attempt.mailboxId)
       }
@@ -193,6 +199,8 @@ export function NewMessageScreen({
   function editAsNew(): void {
     keyRef.current = crypto.randomUUID()
     setAttempt(null)
+    // The first message's mailbox may be disconnected or off limits by now.
+    if (!mailboxes.some((mailbox) => mailbox.id === mailboxId)) setMailboxId(defaultMailboxId)
     save()
   }
 
@@ -237,7 +245,9 @@ export function NewMessageScreen({
     // Before sending, so that leaving the page mid-send keeps it locked too.
     writeSaved(storageKey, { ...draft, attempt: message })
     startTransition(async () => {
-      const result = await startConversationAction(message, keyRef.current).catch(() => null)
+      const result = await startConversationAction(message, keyRef.current, agentId).catch(
+        () => null,
+      )
       if (result === null || !result.ok) {
         const nothingStored =
           attempt === null && result?.code !== undefined && NOTHING_STORED.includes(result.code)
