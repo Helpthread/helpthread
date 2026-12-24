@@ -169,7 +169,9 @@ export function NewMessageScreen({
 
   useEffect(() => {
     const saved = readSaved(storageKey)
-    keyRef.current = saved?.key ?? crypto.randomUUID()
+    // Only a message that was already sent keeps its key. The same draft can be
+    // open in two tabs, and the second to send would get the first one's answer.
+    keyRef.current = saved?.attempt ? saved.key : crypto.randomUUID()
     if (saved !== null) {
       setTo(saved.to)
       setSubject(saved.subject)
@@ -262,7 +264,8 @@ export function NewMessageScreen({
         )
         return
       }
-      writeSaved(storageKey, null)
+      // Another tab may have saved its own message since.
+      if (readSaved(storageKey)?.key === keyRef.current) writeSaved(storageKey, null)
       showToast(
         result.delivery === 'sent'
           ? { title: 'Message sent' }
