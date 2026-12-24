@@ -185,6 +185,7 @@ tiebreak).
 | query param | type | default | notes |
 |---|---|---|---|
 | `status` | `open` \| `closed` \| `spam` | `open` | **folder semantics (v1.1):** `open` returns `active` + `pending` rows — the inbox defaults to open work, and pending still needs eventual attention. `closed` and `spam` return exactly that status. `active`/`pending` are NOT accepted filter values (folders are the reading grain; pills disambiguate within the open folder), and `deleted` is not an accepted value — deleted rows are never returned under any filter |
+| `q` | string | — | search: only conversations matching **every** word. A word matches anywhere, ignoring case, in the subject, the customer's address, a tag, or a message or note; a whole number (`42` or `#42`) also matches that conversation number. Unsent and discarded drafts are not searched. With `q` and no `status`, every folder is searched (deleted rows still never return). At most 200 characters and 10 words; blank is `400 validation_failed`. Order and paging are unchanged; repeat `q` with each `cursor` |
 | `limit` | number | 25 | hard cap 50; values above are clamped, not rejected |
 | `cursor` | string | — | opaque keyset cursor from a previous response's `nextCursor` |
 
@@ -519,7 +520,7 @@ open to every Agent so the picker works regardless of who authored the library.
 - No customer-side / self-service surface **on this API**. The customer-facing surface is a
   separate API with its own spec (`specs/api/customer-conversations-v1.md`), whose §4a
   defines a customer-visible thread as never `direction: 'note'`.
-- No mailbox management, no search, no realtime, no webhooks-out, no tag-filtered listing.
+- No mailbox management, no realtime, no webhooks-out, no tag-filtered listing.
 - No attachment upload on reply — the READ side is wired (`ThreadView.attachments`), but an
   Agent still cannot attach a file to an outbound reply.
 - Framework-agnostic by construction: handlers are `Request → Response`; a Vercel/Next

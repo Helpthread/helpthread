@@ -114,13 +114,20 @@ interface ConversationListResponseJson {
   nextCursor: string | null
 }
 
+/** Bounds on `q`: every word adds a scan over message text, so the count is capped as well as the length. */
+const MAX_SEARCH_LENGTH = 200
+const MAX_SEARCH_TERMS = 10
+
 /**
  * Handle `GET /api/v1/conversations` — parse and validate `status`,
  * `limit`, and `cursor`, fetch one page from the store, and shape the
  * `ConversationListResponse` (spec §3a).
  *
+ * `q` searches (spec §3a): each word must match, and with no `status` it looks
+ * in every folder rather than defaulting to `open`.
+ *
  * Validation failures are all `400 validation_failed`: an invalid `status`
- * value, a non-numeric `limit`, or an undecodable `cursor`. `limit` itself
+ * value, a blank or over-long `q`, a non-numeric `limit`, or an undecodable `cursor`. `limit` itself
  * is never rejected for being out of range — it is clamped to
  * `[MIN_LIMIT, MAX_LIMIT]` per spec, which is deliberately more permissive
  * than the numeric-parse check.
@@ -135,9 +142,27 @@ export async function handleListConversations(
   // active + pending; `closed`/`spam` = exactly that status. `active` and
   // `pending` are deliberately NOT accepted — folders are the reading grain.
   const statusParam = url.searchParams.get('status')
-  let folder: ConversationFolder
+  const searchParam = url.searchParams.get('q')
+  let searchTerms: string[] | undefined
+  if (searchParam !== null) {
+    // A NUL can't be stored in Postgres text, so it can't match; drop it.
+    searchTerms = searchParam.replaceAll('\0', ' ').split(/\s+/).filter(Boolean)
+    if (
+      searchTerms.length === 0 ||
+      searchTerms.length > MAX_SEARCH_TERMS ||
+      searchParam.length > MAX_SEARCH_LENGTH
+    ) {
+      return apiError(
+        400,
+        'validation_failed',
+        `q must be 1-${MAX_SEARCH_LENGTH} characters and at most ${MAX_SEARCH_TERMS} words.`,
+      )
+    }
+  }
+
+  let folder: ConversationFolder | undefined
   if (statusParam === null) {
-    folder = 'open'
+    folder = searchTerms === undefined ? 'open' : undefined
   } else if (statusParam === 'open' || statusParam === 'closed' || statusParam === 'spam') {
     folder = statusParam
   } else {
@@ -168,7 +193,12 @@ export async function handleListConversations(
   // Fetch one extra row: if it comes back, there IS a next page, and its
   // presence is detected by count alone — its own data is discarded (spec
   // §3a's over-fetch-by-one pagination-detection trick).
-  const rows = await deps.store.listConversations({ folder, limit: limit + 1, cursor })
+  const rows = await deps.store.listConversations({
+    folder,
+    limit: limit + 1,
+    cursor,
+    searchTerms,
+  })
   const hasNextPage = rows.length > limit
   const page = rows.slice(0, limit)
 

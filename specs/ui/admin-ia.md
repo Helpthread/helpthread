@@ -50,7 +50,7 @@ another product's packaging—defines what belongs in core and what is paid.
 - **Per-Agent Notifications** — Email/Browser/Mobile matrix per event class, with
   deployment-level defaults under Settings → Alerts. *Deferred; needs engine support.*
 - **Notifications bell** — dropdown feed of conversation events. *Deferred.*
-- **Global search** — top-bar. *Deferred.*
+- **Global search** — top-bar, over conversations. *Built.*
 
 ## 3. Standing rules for future increments
 

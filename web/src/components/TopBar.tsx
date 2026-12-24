@@ -3,8 +3,8 @@
 /**
  * The app shell's top bar — the accent-filled surface, the design system's
  * ONE colored surface. The wordmark and folder rail are the persistent
- * anchors; everything on the right (Manage, Notifications, the Agent
- * avatar) is a dropdown menu, and only one is open at a time.
+ * anchors; the search box (`SearchBox`) sits before the bell, and everything
+ * else on the right (Manage, Notifications, the Agent avatar) is a dropdown menu, and only one is open at a time.
  *
  * Notifications are read-only display: the 6 most recent OPEN conversations,
  * fetched server-side in `app/layout.tsx` and handed down as props (no
@@ -27,7 +27,7 @@
 
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
-import { useEffect, useState, useTransition } from 'react'
+import { Suspense, useEffect, useState, useTransition } from 'react'
 import type { ConversationSummary, SelfAgent } from '../lib/api-types'
 import { logoutAction } from '../lib/auth-actions'
 import { initialsFromName, nameFromEmail, relativeTime } from '../lib/format'
@@ -36,6 +36,7 @@ import { DropdownMenu } from './ds/core/DropdownMenu'
 import { EmptyState } from './ds/core/EmptyState'
 import { IconButton } from './ds/core/IconButton'
 import { MenuItem } from './ds/core/MenuItem'
+import { SearchBox } from './SearchBox'
 import { useToast } from './Toaster'
 
 type MenuKey = 'manage' | 'notifications' | 'avatar'
@@ -156,7 +157,10 @@ export function TopBar({
     })
   }
 
-  const mailboxActive = pathname.startsWith('/inbox') || pathname.startsWith('/conversations')
+  const mailboxActive =
+    pathname.startsWith('/inbox') ||
+    pathname.startsWith('/conversations') ||
+    pathname.startsWith('/search')
 
   return (
     <header
@@ -267,6 +271,13 @@ export function TopBar({
       )}
 
       <span style={{ flex: 1 }} />
+
+      {me !== null && (
+        // `useSearchParams` needs a Suspense boundary to keep static pages static.
+        <Suspense>
+          <SearchBox />
+        </Suspense>
+      )}
 
       <div style={{ position: 'relative' }}>
         <IconButton

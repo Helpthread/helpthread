@@ -1063,6 +1063,44 @@ const THREAD_COUNT_SUBQUERY =
 const LATEST_BODY_TEXT_SUBQUERY =
   "(SELECT t.body_text FROM threads t WHERE t.conversation_id = c.id AND t.body_text IS NOT NULL AND t.draft_status IS DISTINCT FROM 'awaiting_review' AND t.draft_status IS DISTINCT FROM 'discarded' ORDER BY t.created_at DESC, t.id DESC LIMIT 1) AS latest_body_text"
 
+/**
+ * SQL expression: an HTML-only message as roughly the text a reader sees, so
+ * markup never matches a search. Inline tags go without leaving a gap
+ * (`co<b>up</b>on` is one word), every other tag separates words, and the
+ * escapes that appear inside ordinary words are undone. Accented letters
+ * written as entities (`&eacute;`) stay as they are.
+ *
+ * In the first two patterns every quantifier is `*?` and there is no
+ * alternation: Postgres would otherwise match from the first comment or style
+ * block to the end of the last one, taking the text between them with it.
+ */
+const HTML_AS_TEXT = `replace(replace(replace(
+  regexp_replace(
+    regexp_replace(
+      regexp_replace(
+        regexp_replace(t.body_html, '<!--.*?-->', ' ', 'g'),
+        '<style\\y[^>]*?>.*?</style\\s*?>', ' ', 'gi'),
+      '</?(?:a|b|em|font|i|span|strong|u)(?:\\s[^>]*)?>', '', 'gi'),
+    '<[^>]*>', ' ', 'g'),
+  '&#39;', ''''), '&quot;', '"'), '&amp;', '&')`
+
+/**
+ * SQL condition: conversation `c` contains one search term, bound at `like` as
+ * an escaped `ILIKE` pattern.
+ */
+const matchesTerm = (like: string) => `(
+  c.subject ILIKE ${like}
+  OR c.customer_email ILIKE ${like}
+  OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(c.tags) AS tag WHERE tag ILIKE ${like})
+  OR EXISTS (
+    SELECT 1 FROM threads t
+    WHERE t.conversation_id = c.id
+      AND t.draft_status IS DISTINCT FROM 'awaiting_review'
+      AND t.draft_status IS DISTINCT FROM 'discarded'
+      AND COALESCE(t.body_text, ${HTML_AS_TEXT}) ILIKE ${like}
+  )
+)`
+
 /** Maximum length of a derived `preview`, per spec §2 (v1.1, HT-27). */
 const PREVIEW_MAX_LENGTH = 120
 
@@ -1165,6 +1203,14 @@ export interface ListConversationsOptions {
   limit: number
   /** Keyset cursor: return rows ordered strictly after this position. Omit for the first page. */
   cursor?: ConversationListCursor
+  /**
+   * Return only conversations matching EVERY term. A term matches anywhere,
+   * ignoring case, in the subject, the customer's address, a tag, or a
+   * message or note; a whole number (with or without `#`) also matches that
+   * conversation number. Unsent and discarded drafts are not searched, as they
+   * are not conversation content (specs/modules/substrate-v1.md §7).
+   */
+  searchTerms?: readonly string[]
 }
 
 /** Raw `conversations` row shape, before mapping to {@link StoredConversation}. */
@@ -1850,6 +1896,18 @@ export function createConversationStore(db: Db): ConversationStore {
         // Postgres feature, not a version-specific behavior).
         params.push(options.cursor.updatedAt, options.cursor.id)
         conditions.push(`(c.updated_at, c.id) < ($${params.length - 1}, $${params.length})`)
+      }
+
+      for (const term of options.searchTerms ?? []) {
+        // Escaped, so `%` and `_` in what someone typed are ordinary characters.
+        params.push(`%${term.replace(/[\\%_]/g, '\\$&')}%`)
+        let condition = matchesTerm(`$${params.length}`)
+        const number = /^#?(\d{1,9})$/.exec(term)?.[1]
+        if (number !== undefined) {
+          params.push(Number(number))
+          condition = `(${condition} OR c.number = $${params.length})`
+        }
+        conditions.push(condition)
       }
 
       params.push(options.limit)

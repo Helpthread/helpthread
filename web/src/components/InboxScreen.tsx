@@ -18,7 +18,12 @@
 import { useRouter } from 'next/navigation'
 import type { CSSProperties } from 'react'
 import { useEffect, useRef, useState } from 'react'
-import { deleteConversationAction, loadOlderAction, setStatusAction } from '../lib/actions'
+import {
+  deleteConversationAction,
+  loadMoreResultsAction,
+  loadOlderAction,
+  setStatusAction,
+} from '../lib/actions'
 import type { ConversationStatus, ConversationSummary } from '../lib/api-types'
 import { useDrafts } from '../lib/drafts'
 import { type AppFolder, EMPTY_COPY } from '../lib/folders'
@@ -69,12 +74,15 @@ export function InboxScreen({
   conversations,
   nextCursor,
   selfId,
+  query = '',
 }: {
-  folder: AppFolder
+  folder: AppFolder | 'search'
   conversations: ConversationSummary[]
   nextCursor: string | null
   /** The viewing Agent's own id (`getMe()`, HT-54) — resolves the "Mine" folder against real `assigneeAgentId` values. */
   selfId: string
+  /** What was searched for, when `folder` is `'search'`. */
+  query?: string
 }) {
   const router = useRouter()
   const showToast = useToast()
@@ -127,7 +135,7 @@ export function InboxScreen({
     if (folder === 'assigned') return c.assigneeAgentId !== null
     if (folder === 'starred') return isStarred(c.id)
     if (folder === 'drafts') return c.id in drafts
-    return true // closed | spam: shown as fetched
+    return true // closed | spam | search: shown as fetched
   })
   const displayed = sortDesc ? visible : [...visible].reverse()
   const allChecked = visible.length > 0 && visible.every((c) => selected.has(c.id))
@@ -206,6 +214,14 @@ export function InboxScreen({
     setDeleteArmed(false)
   }
 
+  // The refresh only refetches the first page, so rows loaded after it would
+  // still show conversations as they were before the change.
+  function refreshList(): void {
+    setExtraPages([])
+    setCursor(nextCursor)
+    router.refresh()
+  }
+
   async function applyStatus(status: ConversationStatus): Promise<void> {
     setStatusMenuOpen(false)
     const ids = Array.from(selected)
@@ -223,7 +239,7 @@ export function InboxScreen({
       showToast({ title: `${pluralize(successCount, 'conversation')} marked ${status}` })
     }
     setSelected(new Set())
-    router.refresh()
+    refreshList()
   }
 
   function onDeleteClick(): void {
@@ -253,16 +269,19 @@ export function InboxScreen({
       showToast({ title: `${pluralize(successCount, 'conversation')} deleted` })
     }
     setSelected(new Set())
-    router.refresh()
+    refreshList()
   }
 
   async function loadOlder(): Promise<void> {
     if (cursor === null || loadingMore) return
     setLoadingMore(true)
     try {
-      // Only reachable for closed/spam (the only folders the server ever
-      // hands a non-null cursor for — see `app/(shell)/inbox/[folder]`).
-      const page = await loadOlderAction(folder as 'closed' | 'spam', cursor)
+      // Otherwise only reachable for closed/spam (the only folders the server
+      // ever hands a non-null cursor for — see `app/(shell)/inbox/[folder]`).
+      const page =
+        folder === 'search'
+          ? await loadMoreResultsAction(query, cursor)
+          : await loadOlderAction(folder as 'closed' | 'spam', cursor)
       setExtraPages((current) => [...current, ...page.conversations])
       setCursor(page.nextCursor)
     } catch {
@@ -359,7 +378,14 @@ export function InboxScreen({
       </ToolbarBand>
 
       {displayed.length === 0 ? (
-        <EmptyState {...EMPTY_COPY[folder]} />
+        <EmptyState
+          {...(folder === 'search'
+            ? {
+                title: `No results for “${query}”`,
+                body: 'Every word has to match. Search looks at subjects, addresses, tags, messages and conversation numbers.',
+              }
+            : EMPTY_COPY[folder])}
+        />
       ) : (
         <div>
           {displayed.map((c, index) => (
@@ -379,8 +405,9 @@ export function InboxScreen({
                 number={String(c.number)}
                 time={relativeTime(c.updatedAt)}
                 badge={
-                  c.status === 'pending' ? (
-                    <StatusPill status="pending" style={{ fontSize: 9.5, padding: '1px 7px' }} />
+                  // Search mixes folders, so it also says which rows are closed or spam.
+                  c.status === 'pending' || (folder === 'search' && c.status !== 'active') ? (
+                    <StatusPill status={c.status} style={{ fontSize: 9.5, padding: '1px 7px' }} />
                   ) : null
                 }
                 showCheckbox={showCheckboxColumn}
