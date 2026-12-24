@@ -6,6 +6,7 @@ import {
   getMe,
   listAgents,
   listConversations,
+  listSavedReplies,
 } from '../../../../lib/api'
 
 /**
@@ -27,11 +28,19 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
 
   try {
     const conversation = await getConversation(id)
-    const [openPage, closedPage, me, agents] = await Promise.all([
+    const [openPage, closedPage, me, agents, savedReplies] = await Promise.all([
       listConversations({ folder: 'open', limit: 50 }),
       listConversations({ folder: 'closed', limit: 50 }),
       getMe(),
       listAgents(),
+      // Optional to reading a conversation: whatever goes wrong here, except an
+      // ended session, just means no picker.
+      conversation.mailboxId === null
+        ? []
+        : listSavedReplies(conversation.mailboxId).catch((error) => {
+            if (error instanceof ApiError && error.status === 401) throw error
+            return []
+          }),
     ])
     const ids = openPage.conversations.map((c) => c.id)
     const index = ids.indexOf(id)
@@ -54,6 +63,7 @@ export default async function ConversationPage({ params }: { params: Promise<{ i
         position={position}
         previousConversations={previousConversations}
         agents={agents}
+        savedReplies={savedReplies}
         selfId={me.id}
       />
     )

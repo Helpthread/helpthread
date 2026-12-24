@@ -1474,6 +1474,31 @@ describe('createInboxApi', () => {
       expect(res.status).toBe(401)
     })
 
+    it('reports mailboxId on the summary, the detail, and the list', async () => {
+      const { db, store, api } = await freshApi()
+      const [mailbox] = await db.query<{ id: string }>(
+        "INSERT INTO mailboxes (address, provider, status) VALUES ('box@example.test', 'gmail', 'active') RETURNING id",
+      )
+      const { conversationId } = await store.createConversation({
+        ...newConversation(),
+        mailboxId: mailbox.id,
+      })
+      const { conversationId: withoutMailbox } = await store.createConversation(newConversation())
+
+      const patched = await api(
+        patch(`/api/v1/conversations/${conversationId}`, { status: 'pending' }),
+      )
+      expect(await patched.json()).toMatchObject({ mailboxId: mailbox.id })
+      const detail = await api(get(`/api/v1/conversations/${conversationId}`))
+      expect(await detail.json()).toMatchObject({ mailboxId: mailbox.id })
+      const list = (await (await api(get('/api/v1/conversations'))).json()) as {
+        conversations: { id: string; mailboxId: string | null }[]
+      }
+      const byId = new Map(list.conversations.map((c) => [c.id, c.mailboxId]))
+      expect(byId.get(conversationId)).toBe(mailbox.id)
+      expect(byId.get(withoutMailbox)).toBeNull()
+    })
+
     // --- snooze (HT-77) ---------------------------------------------------------
 
     describe('snooze (HT-77)', () => {

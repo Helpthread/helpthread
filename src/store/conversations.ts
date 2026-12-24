@@ -1076,7 +1076,7 @@ const PREVIEW_MAX_LENGTH = 120
  * caller data.
  */
 function summaryReturningSql(idParam: string): string {
-  return `RETURNING id, number, subject, customer_email, status, tags, assignee_agent_id, snoozed_until, created_at, updated_at,
+  return `RETURNING id, number, subject, customer_email, status, tags, assignee_agent_id, snoozed_until, created_at, updated_at, mailbox_id,
            (SELECT count(*)::int FROM threads WHERE conversation_id = ${idParam}) AS thread_count,
            (SELECT t.body_text FROM threads t WHERE t.conversation_id = ${idParam} AND t.body_text IS NOT NULL ORDER BY t.created_at DESC, t.id DESC LIMIT 1) AS latest_body_text`
 }
@@ -1133,6 +1133,8 @@ export interface ConversationSummary {
   assigneeAgentId: string | null
   /** A timed `pending`, or `null` — see {@link StoredConversation.snoozedUntil}. */
   snoozedUntil: Date | null
+  /** The mailbox this conversation arrived in, or `null` — see {@link StoredConversation.mailboxId}. */
+  mailboxId: string | null
   createdAt: Date
   updatedAt: Date
 }
@@ -1180,15 +1182,8 @@ interface ConversationRow {
   snoozed_until: Date | string | null
   created_at: Date | string
   updated_at: Date | string
-  /**
-   * Optional, not required: only the queries that route through {@link
-   * toStoredConversation} (`getConversation`, `getConversationByThreadId`)
-   * select this column — `listConversations`/`summaryReturningSql`'s
-   * {@link ConversationSummaryRow} rows (mapped by {@link
-   * toConversationSummary}, which never reads it) don't. See {@link
-   * StoredConversation.mailboxId}.
-   */
-  mailbox_id?: string | null
+  /** See {@link StoredConversation.mailboxId}. */
+  mailbox_id: string | null
 }
 
 /**
@@ -1856,7 +1851,7 @@ export function createConversationStore(db: Db): ConversationStore {
       const limitParam = params.length
 
       const rows = await db.query<ConversationSummaryRow>(
-        `SELECT c.id, c.number, c.subject, c.customer_email, c.status, c.tags, c.assignee_agent_id, c.snoozed_until, c.created_at, c.updated_at, ${THREAD_COUNT_SUBQUERY}, ${LATEST_BODY_TEXT_SUBQUERY}
+        `SELECT c.id, c.number, c.subject, c.customer_email, c.status, c.tags, c.assignee_agent_id, c.snoozed_until, c.created_at, c.updated_at, c.mailbox_id, ${THREAD_COUNT_SUBQUERY}, ${LATEST_BODY_TEXT_SUBQUERY}
          FROM conversations c
          WHERE ${conditions.join(' AND ')}
          ORDER BY c.updated_at DESC, c.id DESC
@@ -2388,7 +2383,7 @@ function toStoredConversation(row: ConversationRow): StoredConversation {
     snoozedUntil: row.snoozed_until === null ? null : toDate(row.snoozed_until),
     createdAt: toDate(row.created_at),
     updatedAt: toDate(row.updated_at),
-    mailboxId: row.mailbox_id ?? null,
+    mailboxId: row.mailbox_id,
   }
 }
 
@@ -2412,6 +2407,7 @@ function toConversationSummary(row: ConversationSummaryRow): ConversationSummary
     tags: row.tags as string[],
     assigneeAgentId: row.assignee_agent_id,
     snoozedUntil: row.snoozed_until === null ? null : toDate(row.snoozed_until),
+    mailboxId: row.mailbox_id,
     createdAt: toDate(row.created_at),
     updatedAt: toDate(row.updated_at),
   }
