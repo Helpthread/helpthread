@@ -34,6 +34,12 @@
  */
 
 import 'server-only'
+import type {
+  AuthenticationResponseJSON,
+  PublicKeyCredentialCreationOptionsJSON,
+  PublicKeyCredentialRequestOptionsJSON,
+  RegistrationResponseJSON,
+} from '@simplewebauthn/browser'
 import { cookies } from 'next/headers'
 import type {
   Agent,
@@ -50,6 +56,8 @@ import type {
   ImapConnectionInput,
   ImapMailboxConfigView,
   MailboxSummary,
+  Passkey,
+  PasskeyChallenge,
   SelfAgent,
   ThreadView,
 } from './api-types'
@@ -370,6 +378,111 @@ export function postVerify(input: {
   password: string
 }): Promise<{ agent: Agent }> {
   return request('/api/v1/auth/verify', { method: 'POST', body: input })
+}
+
+// --- Passkeys (specs/auth/passkeys.md §9) ---
+// Every route answers 404 when the deployment has no UI origin to bind passkeys to.
+
+/** `POST /api/v1/auth/webauthn/authentication/options` (pre-session). */
+export function postPasskeyLoginOptions(): Promise<
+  PasskeyChallenge<PublicKeyCredentialRequestOptionsJSON>
+> {
+  return request('/api/v1/auth/webauthn/authentication/options', { method: 'POST' })
+}
+
+/** `POST /api/v1/auth/verify` for a passkey (pre-session). `401 challenge_expired` means "mint a new challenge and try again"; every other refusal is a generic 401. */
+export function postVerifyWebAuthn(input: {
+  response: AuthenticationResponseJSON
+  challengeToken: string
+}): Promise<{ agent: Agent }> {
+  return request('/api/v1/auth/verify', {
+    method: 'POST',
+    body: { providerKey: 'webauthn', ...input },
+  })
+}
+
+/** `POST /api/v1/auth/step-up/password`: re-checks the signed-in Agent's own password. */
+export function postStepUpPassword(password: string): Promise<{ stepUpToken: string }> {
+  return request('/api/v1/auth/step-up/password', {
+    method: 'POST',
+    body: { password },
+    actingAgent: true,
+  })
+}
+
+/** `POST /api/v1/auth/step-up/webauthn/options`: a challenge for the signed-in Agent's own passkeys. */
+export function postStepUpPasskeyOptions(): Promise<
+  PasskeyChallenge<PublicKeyCredentialRequestOptionsJSON>
+> {
+  return request('/api/v1/auth/step-up/webauthn/options', { method: 'POST', actingAgent: true })
+}
+
+/** `POST /api/v1/auth/step-up/webauthn/verify`. */
+export function postStepUpPasskey(input: {
+  response: AuthenticationResponseJSON
+  challengeToken: string
+}): Promise<{ stepUpToken: string }> {
+  return request('/api/v1/auth/step-up/webauthn/verify', {
+    method: 'POST',
+    body: input,
+    actingAgent: true,
+  })
+}
+
+/** `POST /api/v1/auth/webauthn/registration/options`: spends the step-up token. */
+export function postPasskeyRegistrationOptions(
+  stepUpToken: string,
+): Promise<PasskeyChallenge<PublicKeyCredentialCreationOptionsJSON>> {
+  return request('/api/v1/auth/webauthn/registration/options', {
+    method: 'POST',
+    body: { stepUpToken },
+    actingAgent: true,
+  })
+}
+
+/** `POST /api/v1/auth/webauthn/registration/verify`: a blank `name` gets the engine's default. */
+export function postPasskeyRegistration(input: {
+  response: RegistrationResponseJSON
+  challengeToken: string
+  stepUpToken: string
+  name: string
+}): Promise<{ credential: Passkey }> {
+  return request('/api/v1/auth/webauthn/registration/verify', {
+    method: 'POST',
+    body: input,
+    actingAgent: true,
+  })
+}
+
+/** `GET /api/v1/agents/{id}/webauthn-credentials`: self, or admin. `null` when this deployment doesn't offer passkeys. */
+export async function listPasskeys(agentId: string): Promise<Passkey[] | null> {
+  try {
+    const { credentials } = await request<{ credentials: Passkey[] }>(
+      `/api/v1/agents/${segment(agentId)}/webauthn-credentials`,
+      { actingAgent: true },
+    )
+    return credentials
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null
+    throw error
+  }
+}
+
+/** `PATCH /api/v1/agents/{id}/webauthn-credentials/{credentialId}`: self, or admin. */
+export function renamePasskey(agentId: string, passkeyId: string, name: string): Promise<unknown> {
+  return request(`/api/v1/agents/${segment(agentId)}/webauthn-credentials/${segment(passkeyId)}`, {
+    method: 'PATCH',
+    body: { name },
+    actingAgent: true,
+  })
+}
+
+/** `DELETE /api/v1/agents/{id}/webauthn-credentials/{credentialId}`: self, or admin. */
+export function revokePasskey(agentId: string, passkeyId: string): Promise<void> {
+  return request(`/api/v1/agents/${segment(agentId)}/webauthn-credentials/${segment(passkeyId)}`, {
+    method: 'DELETE',
+    actingAgent: true,
+  })
 }
 
 /** `GET /api/v1/auth/me` — acting-Agent header REQUIRED. Narrower shape than {@link Agent} — see `SelfAgent`'s doc. */

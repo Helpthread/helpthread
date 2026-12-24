@@ -29,12 +29,13 @@ import {
   resendInviteAction,
   setAgentPasswordAction,
 } from '../lib/agent-actions'
-import type { Agent, AgentRole, SelfAgent } from '../lib/api-types'
+import type { Agent, AgentRole, Passkey, SelfAgent } from '../lib/api-types'
 import { initialsFromName } from '../lib/format'
 import type { Theme } from '../lib/theme'
 import { Avatar } from './ds/core/Avatar'
 import { Button } from './ds/core/Button'
 import { StatusPill } from './ds/core/StatusPill'
+import { PasskeysSection } from './PasskeysSection'
 import { useTheme } from './ThemeProvider'
 import { useToast } from './Toaster'
 
@@ -108,10 +109,13 @@ function textFieldStyle(): CSSProperties {
 export function AgentProfileScreen({
   agent,
   viewer,
+  passkeys,
 }: {
   agent: Agent
   /** The signed-in Agent (`getMe()`) — determines self vs. admin-on-another. */
   viewer: SelfAgent
+  /** `null` when this deployment doesn't offer passkeys. */
+  passkeys: Passkey[] | 'failed' | null
 }) {
   const router = useRouter()
   const showToast = useToast()
@@ -479,6 +483,10 @@ export function AgentProfileScreen({
             </Button>
           </div>
         </section>
+      )}
+
+      {passkeys !== null && (
+        <PasskeysSection agentId={agent.id} isSelf={isSelf} passkeys={passkeys} />
       )}
 
       {isAdmin && !isSelf && (

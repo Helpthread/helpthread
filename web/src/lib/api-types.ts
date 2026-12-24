@@ -60,7 +60,24 @@ export interface SelfAgent {
 export interface AuthProviderDescriptor {
   key: string
   label: string
-  kind: 'credentials'
+  kind: 'credentials' | 'webauthn'
+}
+
+/** `GET /agents/{id}/webauthn-credentials` item (specs/auth/passkeys.md §9). `id` is the row's own id, never the WebAuthn credential id. */
+export interface Passkey {
+  id: string
+  name: string
+  transports: string[]
+  backupEligible: boolean
+  backupState: boolean
+  createdAt: string
+  lastUsedAt: string | null
+}
+
+/** A minted WebAuthn challenge: `options` goes to the browser, `challengeToken` comes back with its response. */
+export interface PasskeyChallenge<Options> {
+  options: Options
+  challengeToken: string
 }
 
 /**
