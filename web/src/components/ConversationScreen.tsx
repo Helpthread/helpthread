@@ -859,12 +859,16 @@ export function ConversationScreen({
     if (replyBodyRef.current === null) return
     restoreReplySelection()
     // Plain text also goes in as (escaped) HTML: `insertText` turns a blank line
-    // into empty blocks, which read back, and send, as two blank lines.
-    const escaped = document.createElement('div')
-    escaped.textContent = savedReply.bodyText
-    // HTML with nothing left to show would insert nothing.
-    const html = sanitizeHtml(savedReply.bodyHtml ?? '')
-    document.execCommand('insertHTML', false, html.trim() !== '' ? html : escaped.innerHTML)
+    // into empty blocks, which read back, and send, as two blank lines. Newlines
+    // become <br>, or they'd collapse to spaces if the rest is formatted.
+    const plain = document.createElement('div')
+    plain.textContent = savedReply.bodyText
+    const plainHtml = plain.innerHTML.replace(/\r?\n/g, '<br>')
+    // HTML with no words in it falls back to the text, which always has some.
+    const formatted = document.createElement('div')
+    formatted.innerHTML = sanitizeHtml(savedReply.bodyHtml ?? '')
+    const hasWords = formatted.textContent?.trim() !== ''
+    document.execCommand('insertHTML', false, hasWords ? formatted.innerHTML : plainHtml)
     onReplyBodyInput()
   }
 
