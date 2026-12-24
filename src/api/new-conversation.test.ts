@@ -33,6 +33,8 @@ describe('POST /api/v1/conversations', () => {
   let sent: OutboundEmail[] = []
   /** What the mail provider does with the next messages. */
   let refuse = false
+  /** The mailboxes asked to send, in order. */
+  let sentThrough: (string | null)[] = []
   const sender: EmailSender = {
     maxSendMs: 30_000,
     async send(email) {
@@ -47,6 +49,7 @@ describe('POST /api/v1/conversations', () => {
     db = undefined
     sent = []
     refuse = false
+    sentThrough = []
   })
 
   async function freshApi(): Promise<{
@@ -66,7 +69,10 @@ describe('POST /api/v1/conversations', () => {
       apiToken: TOKEN,
       sender,
       senderResolver: {
-        resolve: async () => ({ sender, from: SUPPORT_ADDRESS }),
+        resolve: async (mailboxId) => {
+          sentThrough.push(mailboxId)
+          return { sender, from: SUPPORT_ADDRESS }
+        },
       },
       keyring: KEYRING,
       mailDomain: MAIL_DOMAIN,
@@ -228,6 +234,24 @@ describe('POST /api/v1/conversations', () => {
     expect(await count()).toBe(1)
   })
 
+  it('a retry goes through the first mailbox, and needs access to it', async () => {
+    const { start, count, mailbox, mailboxStore, agentStore, me } = await setup()
+    const other = await mailboxStore.upsertConnectedMailbox({
+      address: 'sales@example.test',
+      provider: 'gmail',
+    })
+    await agentStore.replaceAgentMailboxAccess(me.id, [mailbox.id, other.id])
+    refuse = true
+    await start()
+    await start({ mailboxId: other.id })
+    expect(sentThrough).toEqual([mailbox.id, mailbox.id])
+    refuse = false
+    await agentStore.replaceAgentMailboxAccess(me.id, [other.id])
+    expect((await start({ mailboxId: other.id })).status).toBe(400)
+    expect(sent).toHaveLength(0)
+    expect(await count()).toBe(1)
+  })
+
   it('different keys, or the same key from different Agents, are separate conversations', async () => {
     const { start, count, api, agentStore, valid } = await setup()
     await start({}, 'key-1')
@@ -258,7 +282,9 @@ describe('POST /api/v1/conversations', () => {
       { to: 'a@x.test, b@x.test' },
       { to: 'Jordan <jordan@customer.test>' },
       { to: 'jordan@customer.test\r\nBcc: other@x.test' },
+      { to: 'jordan\0@customer.test' },
       { to: SUPPORT_ADDRESS },
+      { to: 'Support@EXAMPLE.test' },
       { subject: '  ' },
       { subject: 'Hello\r\nBcc: other@x.test' },
       { subject: 'x'.repeat(256) },

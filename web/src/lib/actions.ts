@@ -37,6 +37,7 @@ import {
   putTags,
   setStatus,
 } from './api'
+import type { ThreadView } from './api-types'
 import { SESSION_COOKIE_NAME, verifySessionCookie } from './session'
 
 export interface ActionResult {
@@ -91,19 +92,19 @@ export async function sendReplyAction(
   }
 }
 
-/** Start a conversation (spec §4j). `delivered` is false when the conversation was created but the provider refused the message. */
+/** Start a conversation (spec §4j). `delivery` is `'failed'` when the provider refused the message, and `'pending'` when the outcome couldn't be saved. The conversation exists either way. */
 export async function startConversationAction(
   input: { mailboxId: string; to: string; subject: string; text: string; html?: string },
   idempotencyKey: string,
 ): Promise<
-  | { ok: true; conversationId: string; delivered: boolean }
+  | { ok: true; conversationId: string; delivery: ThreadView['deliveryStatus'] }
   | { ok: false; code?: string; message?: string }
 > {
   if (!(await hasValidSession())) return { ...UNAUTHORIZED_RESULT, ok: false }
   try {
     const { conversationId, thread } = await createConversation(input, idempotencyKey)
     revalidatePath('/inbox/[folder]', 'page')
-    return { ok: true, conversationId, delivered: thread.deliveryStatus === 'sent' }
+    return { ok: true, conversationId, delivery: thread.deliveryStatus }
   } catch (error) {
     if (error instanceof ApiError) {
       return { ok: false, code: error.code, message: error.message }

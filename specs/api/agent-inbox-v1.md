@@ -492,7 +492,9 @@ Agent who started it. The message is sent the way a reply is, with the reply tok
 - If the provider refuses the message the answer is still `201`, with
   `thread.deliveryStatus` not `'sent'`: the conversation exists and holds the failed message.
 - Repeating a request with the same key and Agent returns the first conversation. It sends
-  again only if the first attempt was not delivered. It never starts a second one.
+  again only if the first attempt was not delivered. It never starts a second one. What goes
+  out is the first request's message, from the first request's mailbox, which the Agent must
+  still have access to.
 - `409 retry_in_progress` as in §4a. `400 validation_failed` for anything invalid, with
   nothing stored or sent. `502 send_failed` when the mailbox is not set up to send, also with
   nothing stored.
