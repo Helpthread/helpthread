@@ -308,6 +308,7 @@ export function postReply(
     method: 'POST',
     body: input,
     headers: { 'Idempotency-Key': idempotencyKey },
+    actingAgent: true,
   })
 }
 
@@ -316,7 +317,11 @@ export function setStatus(id: string, status: ConversationStatus): Promise<Conve
 }
 
 export function postNote(id: string, text: string): Promise<ThreadView> {
-  return request(`/api/v1/conversations/${segment(id)}/notes`, { method: 'POST', body: { text } })
+  return request(`/api/v1/conversations/${segment(id)}/notes`, {
+    method: 'POST',
+    body: { text },
+    actingAgent: true,
+  })
 }
 
 export function putTags(id: string, tags: string[]): Promise<ConversationSummary> {

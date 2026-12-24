@@ -55,7 +55,9 @@ interface NotificationRow {
  * - someone else's note, or someone else assigning it, when it is the Agent's.
  *
  * Left out: a customer message anyone has since replied to, anything the Agent
- * has since written after, and any mailbox a non-admin has not been given.
+ * has since written after, and any mailbox a non-admin has not been given. A
+ * reply that failed to send answers nothing, and an approved draft counts from
+ * its approval, not from when it was written.
  *
  * Times are cut to the millisecond because that is all the API can carry: a
  * client marks the feed seen with a time it was given, and the finer stored
@@ -93,7 +95,8 @@ export async function listNotifications(db: Db, agentId: string): Promise<Notifi
        WHERE NOT EXISTS (
          SELECT 1 FROM threads later
          WHERE later.conversation_id = e.conversation_id
-           AND later.created_at > e.at
+           AND COALESCE(later.draft_resolved_at, later.created_at) > e.at
+           AND later.delivery_status IS DISTINCT FROM 'failed'
            AND (
              later.author_agent_id = $1
              OR (

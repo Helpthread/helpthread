@@ -494,7 +494,8 @@ interface Notification {
 - `customer_message`: the conversation is assigned to this Agent or to nobody. `note` and
   `assigned`: it is assigned to this Agent, and somebody else did it.
 - A customer message anyone has since replied to is left out, and so is anything this Agent
-  has since written after. A draft waiting for review is not a reply.
+  has since written after. A draft waiting for review is not a reply, and once approved it
+  counts from its approval. A reply that failed to send doesn't count.
 - A non-admin only hears about mailboxes they have been given
   (`specs/auth/agents-and-auth.md` §3.4). A conversation with no mailbox on record is shown.
 - Nothing is stored per notification: the list is read from messages, notes and assignments.

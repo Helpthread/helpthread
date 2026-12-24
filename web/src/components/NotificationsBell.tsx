@@ -137,6 +137,10 @@ export function NotificationsBell({
   const [feed, setFeed] = useState(initial)
   const openRef = useRef(open)
   openRef.current = open
+  const feedRef = useRef(feed)
+  feedRef.current = feed
+  // Counts openings, so a check that started before one can't undo its result.
+  const openings = useRef(0)
 
   useEffect(() => {
     if (!openRef.current) setFeed(initial)
@@ -157,8 +161,9 @@ export function NotificationsBell({
     async function poll(): Promise<void> {
       // Not while the list is open: rows must not move under the pointer.
       if (document.visibilityState !== 'visible' || openRef.current) return
+      const startedAt = openings.current
       const next = await refresh()
-      if (next !== null && !openRef.current) setFeed(next)
+      if (next !== null && !openRef.current && openings.current === startedAt) setFeed(next)
     }
     const timer = setInterval(() => void poll(), POLL_INTERVAL_MS)
     const onVisible = () => void poll()
@@ -171,26 +176,30 @@ export function NotificationsBell({
 
   useEffect(() => {
     if (!open || !signedIn) return
+    openings.current += 1
     let stillOpen = true
+    let refreshed = false
+    function markSeen(shown: NotificationFeed): void {
+      const newest = shown.notifications[0]
+      if (shown.unreadCount === 0 || newest === undefined) return
+      // If this fails the next poll brings the count back, which is right.
+      markNotificationsSeenAction(newest.at).catch(() => {})
+    }
     void (async () => {
       const next = await refresh()
       if (!stillOpen || next === null) return
+      refreshed = true
       setFeed({ ...next, unreadCount: 0 })
-      const newest = next.notifications[0]
-      if (next.unreadCount > 0 && newest !== undefined) {
-        // If this fails the next poll brings the count back, which is right.
-        await markNotificationsSeenAction(newest.at).catch(() => {})
-      }
+      markSeen(next)
     })()
     return () => {
       stillOpen = false
-      setFeed((current) => {
-        if (current.unreadCount > 0) return current
-        return {
-          ...current,
-          notifications: current.notifications.map((item) => ({ ...item, unread: false })),
-        }
-      })
+      // Closed before the new list arrived: the one from before was still seen.
+      if (!refreshed) markSeen(feedRef.current)
+      setFeed((current) => ({
+        unreadCount: 0,
+        notifications: current.notifications.map((item) => ({ ...item, unread: false })),
+      }))
     }
   }, [open, signedIn, refresh])
 

@@ -239,6 +239,34 @@ describe('Notifications API', () => {
     expect(await kinds()).toEqual([])
   })
 
+  it('counts an approved draft from its approval, not from when it was written', async () => {
+    const { db, open, kinds } = await setup()
+    const id = await open('Drafted early')
+    const [assistant] = await db.query<{ id: string }>(
+      "INSERT INTO assistants (name, module, token_hash) VALUES ('Helper', 'helper', 'x') RETURNING id",
+    )
+    await db.query(
+      `INSERT INTO threads (conversation_id, direction, from_address, body_text, author_kind, author_assistant_id,
+                            draft_status, delivery_status, created_at, draft_resolved_at)
+         VALUES ($1, 'outbound', $2, 'Draft', 'assistant', $3, 'approved', 'sent', now() - interval '1 hour', now())`,
+      [id, SUPPORT_ADDRESS, assistant?.id ?? ''],
+    )
+    expect(await kinds()).toEqual([])
+  })
+
+  it('keeps a customer message whose reply failed to send', async () => {
+    const { db, open, kinds, me } = await setup()
+    const id = await open('Send failed')
+    await db.query(
+      `INSERT INTO threads (conversation_id, direction, from_address, body_text, author_kind, author_agent_id, delivery_status)
+         VALUES ($1, 'outbound', $2, 'Reply', 'agent', $3, 'failed')`,
+      [id, SUPPORT_ADDRESS, me.id],
+    )
+    expect(await kinds()).toEqual(['customer_message'])
+    await db.query("UPDATE threads SET delivery_status = 'sent' WHERE direction = 'outbound'")
+    expect(await kinds()).toEqual([])
+  })
+
   it('keeps the original assignment when the same Agent is set again', async () => {
     const { open, feed, assign, me, priya } = await setup()
     const id = await open('Twice')
