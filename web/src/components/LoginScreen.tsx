@@ -114,7 +114,12 @@ function CredentialsForm({ provider, next }: { provider: AuthProviderDescriptor;
       <input
         id="ht-login-email"
         name="email"
-        type="email"
+        // Not type="email": browsers reject some addresses the engine accepts,
+        // such as josé@example.com, and that Agent couldn't sign in.
+        type="text"
+        inputMode="email"
+        autoCapitalize="none"
+        spellCheck={false}
         autoComplete="username webauthn"
         required
         value={email}
@@ -231,7 +236,7 @@ function PasskeySignIn({ next }: { next: string }) {
       })
       clearTimeout(timer)
       if (stopped) return
-      finish({ response, challengeToken: challenge.challengeToken }, () => void prompt())
+      finish({ response, challengeToken: challenge.challengeToken }, () => void prompt(true))
     }
     // Rejects when the offer is withdrawn or dismissed. Neither is an error to show.
     offer().catch(() => {})
