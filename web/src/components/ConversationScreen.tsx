@@ -696,10 +696,11 @@ export function ConversationScreen({
   // One key per logical send (spec §4a) — rotated on success, and on a
   // validation failure (the original attempt never reached the send path).
   const idempotencyKey = useRef<string>(crypto.randomUUID())
-  // Whether a send was already tried under the current key. A retry replays
-  // that first attempt, and a replay ignores `thenSetStatus`, so "Send and
-  // close" on a retry has to close the conversation itself.
-  const sendAttempted = useRef(false)
+  // What the first attempt under the current key asked for, or `null` if none
+  // was made. A retry replays that attempt, and a replay ignores
+  // `thenSetStatus`, so "Send and close" on a retry has to close the
+  // conversation itself.
+  const firstAttempt = useRef<{ close: boolean } | null>(null)
 
   const [status, setLocalStatus] = useState<ConversationStatus>(conversation.status)
   const [snoozedUntil, setSnoozedUntil] = useState<string | null>(conversation.snoozedUntil)
@@ -750,7 +751,7 @@ export function ConversationScreen({
     setSendFailed(false)
     setAssigneeAgentId(conversation.assigneeAgentId)
     idempotencyKey.current = crypto.randomUUID()
-    sendAttempted.current = false
+    firstAttempt.current = null
     setComposerGeneration((generation) => generation + 1)
     if (existingDraft.length > 0) {
       setComposerMode('reply')
@@ -838,7 +839,11 @@ export function ConversationScreen({
     setSendFailed(false)
   }
 
-  function sendReply(close = false): void {
+  // `thenClose` is what the engine is asked for; `close` is what the Agent
+  // chose just now. They differ only for "Retry send", which repeats the first
+  // attempt: the engine closes the conversation if that attempt was never
+  // saved, and otherwise leaves its current status alone.
+  function sendReply(close = false, thenClose = close): void {
     const el = replyBodyRef.current
     const text = el !== null ? normalizedInnerText(el) : ''
     if (text.trim().length < 1) {
@@ -853,15 +858,15 @@ export function ConversationScreen({
     setSendFailed(false)
     const html = el !== null && hasRichFormatting(el) ? el.innerHTML : undefined
     const wasClosedOrSpam = status === 'closed' || status === 'spam'
-    const isRetry = sendAttempted.current
-    sendAttempted.current = true
+    const isRetry = firstAttempt.current !== null
+    firstAttempt.current ??= { close }
     startTransition(async () => {
       const result = await sendReplyAction(
         conversation.id,
         text,
         idempotencyKey.current,
         html,
-        close ? 'closed' : undefined,
+        thenClose ? 'closed' : undefined,
       )
       if (result.ok) {
         clearDraft(conversation.id)
@@ -870,7 +875,7 @@ export function ConversationScreen({
         if (el !== null) el.innerHTML = ''
         setReplyTextLength(0)
         idempotencyKey.current = crypto.randomUUID()
-        sendAttempted.current = false
+        firstAttempt.current = null
         setComposerOpen(false)
         const closed =
           close &&
@@ -914,7 +919,7 @@ export function ConversationScreen({
         // The original attempt never reached the send path — a replay key
         // has nothing to safely replay, so mint a fresh one.
         idempotencyKey.current = crypto.randomUUID()
-        sendAttempted.current = false
+        firstAttempt.current = null
       }
       setComposerError(result.message ?? 'Something went wrong. The draft is preserved.')
     })
@@ -1575,7 +1580,11 @@ export function ConversationScreen({
                   Nothing reached the customer. The draft is preserved.
                 </div>
                 <div style={{ marginTop: 8 }}>
-                  <Button variant="outline" disabled={isPending} onClick={() => sendReply()}>
+                  <Button
+                    variant="outline"
+                    disabled={isPending}
+                    onClick={() => sendReply(false, firstAttempt.current?.close)}
+                  >
                     {isPending ? 'Sending…' : 'Retry send'}
                   </Button>
                 </div>
