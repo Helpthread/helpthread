@@ -12,6 +12,8 @@ export default async function NewMessagePage() {
     mailboxes.find((mailbox) => mailbox.address.toLowerCase() === support) ?? mailboxes[0]
   return (
     <NewMessageScreen
+      // Never one Agent's message on screen under another's name.
+      key={me.id}
       agentId={me.id}
       mailboxes={mailboxes}
       defaultMailboxId={preferred?.id ?? null}
