@@ -20,6 +20,9 @@ export default async function SearchPage({
   const [me, page] = await Promise.all([getMe(), search(query)])
   return (
     <InboxScreen
+      // A new search starts over, so a page still loading for the last one
+      // can't land in it.
+      key={query}
       folder="search"
       query={query}
       conversations={page.conversations}

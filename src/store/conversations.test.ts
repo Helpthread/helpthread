@@ -708,7 +708,8 @@ describe('createConversationStore', () => {
             direction: 'inbound',
             messageId: '<inbound-2@shop.test>',
             fromAddress: 'maria@shop.test',
-            bodyHtml: '<p class="invoice">My <b>coupon</b> failed</p>',
+            bodyHtml:
+              '<style>.receipt { color: red }</style><!-- draft --><p class="invoice">My cou<b>pon</b> didn&#39;t work</p><p>AT&amp;T<br>store</p><STYLE type="text/css">p > a {}</STYLE><!-- end -->',
           },
         }),
       )
@@ -727,6 +728,11 @@ describe('createConversationStore', () => {
       expect(await find('coupon', 'order')).toEqual([])
       // Markup is not text, and LIKE's wildcards are ordinary characters.
       expect(await find('invoice')).toEqual([])
+      expect(await find('receipt')).toEqual([])
+      expect(await find('draft')).toEqual([])
+      expect(await find("didn't", 'at&t')).toEqual([other])
+      expect(await find('workat')).toEqual([])
+      expect(await find('tstore')).toEqual([])
       expect(await find('0%')).toEqual([other])
       expect(await find('f_c')).toEqual([other])
       expect(await find('h_l')).toEqual([])

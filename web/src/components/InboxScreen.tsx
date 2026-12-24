@@ -110,9 +110,8 @@ export function InboxScreen({
   // A folder switch is a fresh list — appended pages, selection, and the
   // armed-delete state from the previous folder don't carry over. `folder`
   // is the intended trigger (a route change); `nextCursor` always changes
-  // alongside it (it's that folder's freshly server-fetched first page). A new
-  // search is a fresh list in the same way.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: folder and query are triggers, not read in the body
+  // alongside it (it's that folder's freshly server-fetched first page).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: folder is the trigger, not read in the body
   useEffect(() => {
     setExtraPages([])
     setCursor(nextCursor)
@@ -120,7 +119,7 @@ export function InboxScreen({
     setDeleteArmed(false)
     setFocusedIndex(-1)
     if (disarmTimer.current !== null) clearTimeout(disarmTimer.current)
-  }, [folder, query, nextCursor])
+  }, [folder, nextCursor])
 
   useEffect(() => {
     return () => {
@@ -215,6 +214,14 @@ export function InboxScreen({
     setDeleteArmed(false)
   }
 
+  // The refresh only refetches the first page, so rows loaded after it would
+  // still show conversations as they were before the change.
+  function refreshList(): void {
+    setExtraPages([])
+    setCursor(nextCursor)
+    router.refresh()
+  }
+
   async function applyStatus(status: ConversationStatus): Promise<void> {
     setStatusMenuOpen(false)
     const ids = Array.from(selected)
@@ -232,7 +239,7 @@ export function InboxScreen({
       showToast({ title: `${pluralize(successCount, 'conversation')} marked ${status}` })
     }
     setSelected(new Set())
-    router.refresh()
+    refreshList()
   }
 
   function onDeleteClick(): void {
@@ -262,7 +269,7 @@ export function InboxScreen({
       showToast({ title: `${pluralize(successCount, 'conversation')} deleted` })
     }
     setSelected(new Set())
-    router.refresh()
+    refreshList()
   }
 
   async function loadOlder(): Promise<void> {

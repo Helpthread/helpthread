@@ -1064,9 +1064,29 @@ const LATEST_BODY_TEXT_SUBQUERY =
   "(SELECT t.body_text FROM threads t WHERE t.conversation_id = c.id AND t.body_text IS NOT NULL AND t.draft_status IS DISTINCT FROM 'awaiting_review' AND t.draft_status IS DISTINCT FROM 'discarded' ORDER BY t.created_at DESC, t.id DESC LIMIT 1) AS latest_body_text"
 
 /**
+ * SQL expression: an HTML-only message as roughly the text a reader sees, so
+ * markup never matches a search. Inline tags go without leaving a gap
+ * (`co<b>up</b>on` is one word), every other tag separates words, and the
+ * escapes that appear inside ordinary words are undone. Accented letters
+ * written as entities (`&eacute;`) stay as they are.
+ *
+ * In the first two patterns every quantifier is `*?` and there is no
+ * alternation: Postgres would otherwise match from the first comment or style
+ * block to the end of the last one, taking the text between them with it.
+ */
+const HTML_AS_TEXT = `replace(replace(replace(
+  regexp_replace(
+    regexp_replace(
+      regexp_replace(
+        regexp_replace(t.body_html, '<!--.*?-->', ' ', 'g'),
+        '<style\\y[^>]*?>.*?</style\\s*?>', ' ', 'gi'),
+      '</?(?:a|b|em|font|i|span|strong|u)(?:\\s[^>]*)?>', '', 'gi'),
+    '<[^>]*>', ' ', 'g'),
+  '&#39;', ''''), '&quot;', '"'), '&amp;', '&')`
+
+/**
  * SQL condition: conversation `c` contains one search term, bound at `like` as
- * an escaped `ILIKE` pattern. An HTML-only message is searched with its tags
- * removed, so markup never matches.
+ * an escaped `ILIKE` pattern.
  */
 const matchesTerm = (like: string) => `(
   c.subject ILIKE ${like}
@@ -1077,7 +1097,7 @@ const matchesTerm = (like: string) => `(
     WHERE t.conversation_id = c.id
       AND t.draft_status IS DISTINCT FROM 'awaiting_review'
       AND t.draft_status IS DISTINCT FROM 'discarded'
-      AND COALESCE(t.body_text, regexp_replace(t.body_html, '<[^>]*>', ' ', 'g')) ILIKE ${like}
+      AND COALESCE(t.body_text, ${HTML_AS_TEXT}) ILIKE ${like}
   )
 )`
 

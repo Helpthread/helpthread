@@ -8,6 +8,7 @@
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useEffect, useRef, useState } from 'react'
 import { IconSearch } from './ds/core/primitives-support'
+import { useShortcutsOverlay } from './ShortcutsProvider'
 
 /** The API's own limit on `q`. */
 const MAX_QUERY_LENGTH = 200
@@ -19,11 +20,13 @@ export function SearchBox() {
   const current = pathname === '/search' ? (searchParams.get('q') ?? '') : ''
   const [value, setValue] = useState(current)
   const inputRef = useRef<HTMLInputElement>(null)
+  const { isOpen: isShortcutsOverlayOpen } = useShortcutsOverlay()
 
   // Follow the URL: back and forward change the search, and leaving it clears the box.
   useEffect(() => setValue(current), [current])
 
   useEffect(() => {
+    if (isShortcutsOverlayOpen) return
     function onKeyDown(event: KeyboardEvent): void {
       if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return
       const target = event.target as HTMLElement | null
@@ -36,7 +39,7 @@ export function SearchBox() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
+  }, [isShortcutsOverlayOpen])
 
   return (
     <search style={{ position: 'relative', flex: '0 1 260px', minWidth: 90, marginRight: 6 }}>
