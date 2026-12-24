@@ -45,6 +45,7 @@ import type {
   ConversationListResponse,
   ConversationStatus,
   ConversationSummary,
+  DraftQueueItem,
   GmailBeginConnectResult,
   ImapCheckResult,
   ImapConnectionInput,
@@ -287,6 +288,15 @@ export function listConversations(options: {
   if (options.cursor !== undefined) params.set('cursor', options.cursor)
   if (options.limit !== undefined) params.set('limit', String(options.limit))
   return request(`/api/v1/conversations?${params}`)
+}
+
+/** `GET /api/v1/drafts`: Assistant drafts waiting for review across every conversation, newest first. */
+export function listDraftsAwaitingReview(
+  cursor?: string,
+): Promise<{ drafts: DraftQueueItem[]; nextCursor: string | null }> {
+  const params = new URLSearchParams({ status: 'awaiting_review', limit: '50' })
+  if (cursor !== undefined) params.set('cursor', cursor)
+  return request(`/api/v1/drafts?${params}`, { actingAgent: true })
 }
 
 export function getConversation(id: string): Promise<ConversationDetail> {

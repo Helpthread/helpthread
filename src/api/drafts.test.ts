@@ -446,6 +446,39 @@ describe('Drafts API + Assistant capability gate (HT-70)', () => {
       expect(body.drafts.every((d) => d.draftStatus === 'awaiting_review')).toBe(true)
     })
 
+    it('says which conversation each draft answers, as the same summary the inbox list returns', async () => {
+      const { api, store, assistantStore } = await freshApi()
+      const { token } = await createActiveAssistant(assistantStore)
+      const { conversationId: c1 } = await seedConversation(store)
+      const { conversationId: c2 } = await seedConversation(store, { subject: 'Second' })
+      for (const [index, id] of [c1, c1, c2].entries()) {
+        const created = await api(
+          assistantReq('POST', `/api/v1/conversations/${id}/drafts`, token, {
+            body: { bodyText: `for ${id}` },
+            idempotencyKey: `d${index}`,
+          }),
+        )
+        expect(created.status).toBe(201)
+      }
+
+      const queue = (await (
+        await api(req('GET', '/api/v1/drafts?status=awaiting_review'))
+      ).json()) as {
+        drafts: Array<{ bodyText: string; conversation: { id: string } }>
+      }
+      const inbox = (await (await api(req('GET', '/api/v1/conversations?status=open'))).json()) as {
+        conversations: Array<{ id: string }>
+      }
+
+      expect(queue.drafts).toHaveLength(3)
+      for (const draft of queue.drafts) {
+        expect(draft.bodyText).toBe(`for ${draft.conversation.id}`)
+        expect(draft.conversation).toEqual(
+          inbox.conversations.find((c) => c.id === draft.conversation.id),
+        )
+      }
+    })
+
     it('400s without status=awaiting_review', async () => {
       const { api } = await freshApi()
       expect((await api(req('GET', '/api/v1/drafts'))).status).toBe(400)

@@ -1,9 +1,10 @@
 /**
- * The UI's seven-folder taxonomy — a view over the API's three-folder
+ * The UI's folder taxonomy — a view over the API's three-folder
  * `ConversationStatus`/`ConversationFolder` model (`api-types.ts`), not a
  * wire concept of its own. Unassigned/Mine/Assigned are derived client- and
  * server-side from `open` conversations' `assignee`; Starred/Drafts are
- * derived from localStorage. Shared by the folder rail, the dashboard's
+ * derived from localStorage. Needs review is the engine's queue of Assistant
+ * drafts (`review-queue.ts`), and only shows while something is in it. Shared by the folder rail, the dashboard's
  * mailbox card, and the inbox list screen so the labels/icons/empty-copy
  * live in exactly one place.
  */
@@ -13,6 +14,7 @@ export type AppFolder =
   | 'mine'
   | 'starred'
   | 'drafts'
+  | 'review'
   | 'assigned'
   | 'closed'
   | 'spam'
@@ -22,6 +24,7 @@ export const FOLDER_ORDER: readonly AppFolder[] = [
   'mine',
   'starred',
   'drafts',
+  'review',
   'assigned',
   'closed',
   'spam',
@@ -36,6 +39,7 @@ export const FOLDER_LABELS: Record<AppFolder, string> = {
   mine: 'Mine',
   starred: 'Starred',
   drafts: 'Drafts',
+  review: 'Needs review',
   assigned: 'Assigned',
   closed: 'Closed',
   spam: 'Spam',
@@ -50,6 +54,8 @@ export const FOLDER_ICON_PATHS: Record<AppFolder, string> = {
     'M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z',
   drafts:
     'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.42l-2.34-2.34a1 1 0 0 0-1.42 0l-1.83 1.83 3.75 3.75 1.84-1.82z',
+  review:
+    'M19 3h-4.18C14.4 1.84 13.3 1 12 1s-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm-2 14-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z',
   assigned:
     'M16 11c1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3 1.34 3 3 3zM8 11c1.66 0 3-1.34 3-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05C16.16 13.87 17 15 17 16.5V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z',
   closed:
@@ -83,6 +89,11 @@ export const EMPTY_COPY: Record<AppFolder, { title: string; body: string; celebr
     body: "Replies you start writing but don't send wait here until you're ready.",
     celebrate: false,
   },
+  review: {
+    title: 'Nothing to review',
+    body: 'Replies written by Assistants wait here until an Agent approves or discards them.',
+    celebrate: false,
+  },
   closed: {
     title: 'Nothing closed yet',
     body: 'Conversations you close move here. Replying to one reopens it.',
@@ -95,13 +106,14 @@ export const EMPTY_COPY: Record<AppFolder, { title: string; body: string; celebr
   },
 }
 
-/** Server-derived counts for the five API-backed folders (spec §3a lists have no totals). */
+/** Server-derived counts for the API-backed folders (spec §3a lists have no totals). */
 export interface ServerFolderCounts {
   unassigned: string
   mine: string
   assigned: string
   closed: string
   spam: string
+  review: string
 }
 
 /** Merge the server counts with the two localStorage-only folders' live counts. */
@@ -114,8 +126,19 @@ export function mergeFolderCounts(
     mine: server.mine,
     starred: local.starred > 0 ? String(local.starred) : '',
     drafts: local.drafts > 0 ? String(local.drafts) : '',
+    review: server.review,
     assigned: server.assigned,
     closed: server.closed,
     spam: server.spam,
   }
+}
+
+/** The folders to list: all of them, except Needs review while it is empty and not open. Most inboxes have no Assistants. */
+export function shownFolders(
+  counts: Record<AppFolder, string>,
+  openFolder?: string,
+): readonly AppFolder[] {
+  return FOLDER_ORDER.filter(
+    (folder) => folder !== 'review' || counts.review !== '' || openFolder === 'review',
+  )
 }

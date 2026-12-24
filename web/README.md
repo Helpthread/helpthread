@@ -81,7 +81,8 @@ sign-off. See the "UI fidelity" section of the repo CLAUDE.md.
 ## Shipped so far
 
 Persistent shell (folder rail + top bar, dark theme) · inbox folders
-(Unassigned/Mine/Starred/Drafts/Assigned/Closed/Spam, keyset load-older) ·
+(Unassigned/Mine/Starred/Drafts/Assigned/Closed/Spam, keyset load-older,
+plus Needs review while Assistant drafts are waiting) ·
 conversation view with message bands (inbound / Agent reply / internal note
 / failed-delivery / customer-viewed) and the Customer context panel · tag
 editing, assignee/Mine, star, four-state status (active/pending/closed/spam),

@@ -7,7 +7,7 @@
  * flat conversation list the folder needs (see `app/(shell)/inbox/[folder]`);
  * Unassigned/Mine/Assigned/Starred/Drafts filter that list client-side
  * (assignee for the first three, localStorage for the last two) — Closed
- * and Spam show it as-is, with in-place keyset pagination (`loadOlderAction`
+ * and Spam show it as-is, as does Needs review, with in-place keyset pagination (`loadOlderAction`
  * appends pages to client state; no route navigation).
  *
  * The header band doubles as a bulk-selection bar: with 0 rows checked it
@@ -119,9 +119,12 @@ export function InboxScreen({
     }
   }, [])
 
-  const showCheckboxColumn = folder !== 'starred' && folder !== 'drafts'
+  const showCheckboxColumn = folder !== 'starred' && folder !== 'drafts' && folder !== 'review'
 
+  const seen = new Set<string>()
   const visible = [...conversations, ...extraPages].filter((c) => {
+    // A conversation with several drafts can turn up again on a later page.
+    if (folder === 'review') return !seen.has(c.id) && seen.add(c.id)
     if (folder === 'unassigned') return c.assigneeAgentId === null
     if (folder === 'mine') return c.assigneeAgentId === selfId
     if (folder === 'assigned') return c.assigneeAgentId !== null
@@ -260,9 +263,9 @@ export function InboxScreen({
     if (cursor === null || loadingMore) return
     setLoadingMore(true)
     try {
-      // Only reachable for closed/spam (the only folders the server ever
+      // Only reachable for closed/spam/review (the only folders the server ever
       // hands a non-null cursor for — see `app/(shell)/inbox/[folder]`).
-      const page = await loadOlderAction(folder as 'closed' | 'spam', cursor)
+      const page = await loadOlderAction(folder as 'closed' | 'spam' | 'review', cursor)
       setExtraPages((current) => [...current, ...page.conversations])
       setCursor(page.nextCursor)
     } catch {

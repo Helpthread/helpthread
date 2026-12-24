@@ -29,6 +29,7 @@ import {
   type ConversationStatus,
   type ConversationSummary,
   deleteConversation,
+  getMe,
   listConversations,
   postNote,
   postReply,
@@ -36,6 +37,7 @@ import {
   putTags,
   setStatus,
 } from './api'
+import { loadReviewQueue } from './review-queue'
 import { SESSION_COOKIE_NAME, verifySessionCookie } from './session'
 
 export interface ActionResult {
@@ -175,12 +177,12 @@ export async function deleteConversationAction(conversationId: string): Promise<
 }
 
 /**
- * One more page of a keyset-paginated folder (Closed/Spam only — the other
- * five folders fetch unpaged). Plain data in, plain data out so the client
+ * One more page of a keyset-paginated folder (Closed, Spam, and Needs review;
+ * the others fetch unpaged). Plain data in, plain data out so the client
  * screen can append it to in-memory state without a route navigation.
  */
 export async function loadOlderAction(
-  folder: Extract<ConversationFolder, 'closed' | 'spam'>,
+  folder: Extract<ConversationFolder, 'closed' | 'spam'> | 'review',
   cursor: string,
 ): Promise<{ conversations: ConversationSummary[]; nextCursor: string | null }> {
   // No ActionResult shape to carry an { ok: false } outcome here — the caller
@@ -189,6 +191,12 @@ export async function loadOlderAction(
   // signal for "no valid session" too.
   if (!(await hasValidSession())) {
     throw new Error('unauthorized')
+  }
+  if (folder === 'review') {
+    // The cookie outlives a disabled Agent, and this list has unsent drafts in
+    // it. The engine refuses `getMe` for one, as it does when the folder opens.
+    await getMe()
+    return loadReviewQueue(cursor)
   }
   const page = await listConversations({ folder, cursor })
   return { conversations: page.conversations, nextCursor: page.nextCursor }
