@@ -303,16 +303,19 @@ throughout, extensible without breaking clients.
   assignee UI lets any Agent assign any Agent (§5) and needs the roster to render names, so
   an admin-only list would make a non-admin's assignee menu impossible. The roster carries no
   secrets — no identities, no hashes. Every mutation below remains admin-gated.*
-- **`POST /api/v1/agents`** (admin) `{ name, email, role, sendInvite, password? }` → creates
+- **`POST /api/v1/agents`** (admin)
+  `{ name, email, role, sendInvite, password?, currentPassword? }` → creates
   an Agent (§8): with `sendInvite`, `status='invited'` and no password; with `password` (the
   admin-set fallback), a `password` identity and `status='active'` outright. Exactly one of
-  the two paths per call.
+  the two paths per call. With `role: 'admin'`, `currentPassword` (the acting admin's own) is
+  required, answered as in `/password` below.
 - **`GET /api/v1/agents/{id}`** (admin, or self) → the Agent.
 - **`PATCH /api/v1/agents/{id}`** (admin for anyone; self for own name/timezone) `{ name?,
-  role?, status?, timezone? }`. **No `email`** — immutable in v1 (§3.2); re-create the Agent
-  to change it. `role`/`status` changes are admin-only and bound by §5's last-admin
-  invariant. **`status` is a lifecycle, not a free field:** PATCH may only toggle `active` ↔
-  `disabled`. `invited` is neither a settable target nor a PATCH-able source — an `invited`
+  role?, status?, timezone?, currentPassword? }`. **No `email`** — immutable in v1 (§3.2);
+  re-create the Agent to change it. `role`/`status` changes are admin-only and bound by §5's last-admin
+  invariant. Making someone an admin requires the acting admin's own `currentPassword`,
+  answered as in `/password` below. **`status` is a lifecycle, not a free field:** PATCH may
+  only toggle `active` ↔ `disabled`. `invited` is neither a settable target nor a PATCH-able source — an `invited`
   Agent leaves that status only through invite acceptance, or by being deleted and
   re-created; any PATCH naming an `invited` Agent's `status` in either direction is `409`.
   This keeps §8's provisioning stories the only lifecycle paths: no admin edit can mint an
@@ -322,10 +325,11 @@ throughout, extensible without breaking clients.
   SET NULL` un-assigns their conversations). Distinct from disable (`PATCH
   status='disabled'`, the reversible soft-off). Blocked for the last admin.
 - **`POST /api/v1/agents/{id}/password`** (self, or admin reset)
-  `{ password, currentPassword? }` → sets/replaces the `password` identity's hash. **Changing
-  your own password, admins included, requires `currentPassword`** (`400` when missing, `403`
-  when wrong, `409` when it is replaced while being checked), so a stolen session alone cannot set one. An admin resetting someone else's
-  sends only `password`. **Refused (`409`) for an `invited` Agent** —
+  `{ password, currentPassword }` → sets/replaces the `password` identity's hash.
+  **`currentPassword` is the acting Agent's own, also when an admin resets someone else's**
+  (`400` when missing, `403` when wrong or when the acting Agent has no password, `409` when
+  your own is replaced while being checked), so a stolen session alone cannot set one.
+  **Refused (`409`) for an `invited` Agent** —
   a password on a record whose status gates login off would be an unusable credential with an
   invite token still armed against it; the invite path sets the first password atomically
   with activation, and the admin-set path creates `active` outright (§8). Allowed for
@@ -369,9 +373,10 @@ Claude Design project has the login template but not these. Copy uses Agent/Team
 4. **New Agent** (admin-only). Wizard: **Role** (Agent/Admin), First/Last name, Email, and
    provisioning — **"Send an invite email"** (default on, when a sender is configured) with
    the *"an invite can be sent later"* fallback, **or** an **admin-set password** when invite
-   is off. No password field when inviting.
+   is off. No password field when inviting. Choosing Admin adds a **"Your password"** field.
 5. **Agent profile / edit** (`/settings/team/{id}`; admin for anyone, self for own). Role,
-   **Disabled** ("prevent sign-in") toggle, name, **Change password** (self, or admin reset),
+   **Disabled** ("prevent sign-in") toggle, name, **Change password** (self, or admin reset;
+   both ask for the signed-in Agent's own password, as does changing a role to Admin),
    timezone; **Save** and, for admins on others, **Delete** (destructive, two-step per our
    pattern — never `confirm`). **Email is displayed read-only** (immutable in v1, §3.2).
 6. **`/invite/{token}` — accept invite.** Validate token → set password → signed in.
@@ -548,8 +553,12 @@ Everything else is additive — new tables, new endpoints, new screens.
   stolen session set a password it knew and then pass the passkey step-up (passkeys.md §5).
   Breaking for an API client that changes its own Agent's password without `currentPassword`.
   The profile screen gains a "Current password" field, app-first; the design project does not
-  have it yet. An admin's session can still reset another Agent's password with no further
-  check.
+  have it yet.
+  **An admin's own password is also required to reset another Agent's password and to make an
+  admin**, by creating one or by `PATCH`ing a role (§6). `INFERRED` as well: otherwise a stolen
+  admin session could take over any account or add an admin of its own. Breaking for an API
+  client that does either without `currentPassword`. The profile and New Agent screens gain a
+  "Your password" field, app-first.
 
 - **2026-09-22** (issue #227): **`/setup` bootstrap secret.** `HELPTHREAD_SETUP_SECRET`
   (§6, §9) closes the "first visitor to a public `/setup` URL becomes the permanent admin"

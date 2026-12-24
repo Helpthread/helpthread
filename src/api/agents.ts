@@ -36,6 +36,9 @@
  *   someone else, `/invite`) — admin-only, except a self `PATCH` (own
  *   name/timezone) and a self `/password` (own password), both spec-pinned
  *   exceptions.
+ * - Setting anyone's password, and making an admin (`POST /agents` or a
+ *   promoting `PATCH`), also needs the acting Agent's own password
+ *   ({@link checkOwnPassword}).
  * - `GET /mailboxes`, `GET`/`PUT /agents/{id}/mailboxes` — admin-only, no
  *   self carve-out (spec §3.4/§6: mailbox grants are admin-only bookkeeping,
  *   not a self-service profile field).
@@ -400,9 +403,39 @@ export async function handleListAgents(
   return json(200, { agents: agents.map(toAgentJson) })
 }
 
+/**
+ * Check the acting Agent's own password before a change that a stolen session
+ * could use to take over an account or add its own admin (spec §6). Returns
+ * the hash it matched, or the refusal to answer with.
+ */
+async function checkOwnPassword(
+  actingAgent: AgentRecord,
+  currentPassword: unknown,
+  store: AgentStore,
+): Promise<{ ok: true; secretHash: string } | { ok: false; response: Response }> {
+  if (typeof currentPassword !== 'string') {
+    return {
+      ok: false,
+      response: apiError(400, 'validation_failed', 'currentPassword is required.'),
+    }
+  }
+  const identity = await store.getPasswordIdentity(actingAgent.id)
+  if (
+    identity === null ||
+    currentPassword.length > MAX_PASSWORD_LENGTH ||
+    !verifyPassword(currentPassword, identity.secretHash)
+  ) {
+    return {
+      ok: false,
+      response: apiError(403, 'forbidden', "That isn't your current password."),
+    }
+  }
+  return { ok: true, secretHash: identity.secretHash }
+}
+
 // --- POST /api/v1/agents -----------------------------------------------------
 
-/** `POST /api/v1/agents` (spec §6, §8) — admin only. Exactly one of `sendInvite: true` or `password` (else `400`). Duplicate email → `409 conflict`. */
+/** `POST /api/v1/agents` (spec §6, §8) — admin only. Exactly one of `sendInvite: true` or `password` (else `400`). Creating an admin also needs the acting admin's `currentPassword`. Duplicate email → `409 conflict`. */
 export async function handleCreateAgent(
   actingAgent: AgentRecord | null,
   request: Request,
@@ -445,6 +478,11 @@ export async function handleCreateAgent(
       return apiError(400, 'validation_failed', 'password must be 8-256 characters.')
     }
     passwordHash = hashPassword(password)
+  }
+
+  if (role === 'admin') {
+    const check = await checkOwnPassword(actingAgent, body.currentPassword, deps.store)
+    if (!check.ok) return check.response
   }
 
   const result = await deps.store.createAgent({
@@ -504,8 +542,8 @@ export async function handleGetAgent(
 
 // --- PATCH /api/v1/agents/{id} -----------------------------------------------
 
-/** Fields an admin may PATCH on ANY Agent. */
-const ADMIN_PATCH_FIELDS = ['name', 'timezone', 'role', 'status']
+/** Fields an admin may PATCH on ANY Agent; `currentPassword` is the acting admin's own, needed to make someone an admin. */
+const ADMIN_PATCH_FIELDS = ['name', 'timezone', 'role', 'status', 'currentPassword']
 /** Fields a non-admin may PATCH on THEMSELF. */
 const SELF_PATCH_FIELDS = ['name', 'timezone']
 
@@ -515,7 +553,8 @@ const SELF_PATCH_FIELDS = ['name', 'timezone']
  * `status` on anyone. `email` is never settable. `status` is a closed
  * lifecycle: only `active`↔`disabled` (never `invited` as source or
  * target) — naming `status` on a currently-`invited` Agent is `409
- * conflict`.
+ * conflict`. Making someone an admin also needs the acting admin's
+ * `currentPassword`.
  */
 export async function handlePatchAgent(
   id: string,
@@ -581,15 +620,19 @@ export async function handlePatchAgent(
     patch.status = body.status
   }
 
-  if (patch.status !== undefined) {
+  if (patch.status !== undefined || patch.role === 'admin') {
     const current = await deps.store.getAgent(id)
     if (current === null) return NOT_FOUND()
-    if (current.status === 'invited') {
+    if (patch.status !== undefined && current.status === 'invited') {
       return apiError(
         409,
         'conflict',
         'An invited Agent cannot have its status changed via PATCH — it activates only by accepting its invite.',
       )
+    }
+    if (patch.role === 'admin' && current.role !== 'admin') {
+      const check = await checkOwnPassword(actingAgent, body.currentPassword, deps.store)
+      if (!check.ok) return check.response
     }
   }
 
@@ -627,9 +670,9 @@ export async function handleDeleteAgent(
  * `POST /api/v1/agents/{id}/password` (spec §6) — self, or admin reset.
  * Refused (`409`) for an `invited` target.
  *
- * Changing your OWN password, admins included, needs the current one: with
- * the session alone, a stolen session could set a password it knows and then
- * use it to pass the passkey step-up (passkeys.md §5).
+ * Either way it needs the acting Agent's own current password: with the
+ * session alone, a stolen session could set a password it knows, then use it
+ * to pass the passkey step-up (passkeys.md §5) or sign in as someone else.
  */
 export async function handleSetAgentPassword(
   id: string,
@@ -665,24 +708,11 @@ export async function handleSetAgentPassword(
     return apiError(400, 'validation_failed', 'password must be 8-256 characters.')
   }
 
+  const check = await checkOwnPassword(actingAgent, body?.currentPassword, deps.store)
+  if (!check.ok) return check.response
+
   if (isSelf) {
-    const currentPassword = body?.currentPassword
-    if (typeof currentPassword !== 'string') {
-      return apiError(400, 'validation_failed', 'currentPassword is required.')
-    }
-    const identity = await deps.store.getPasswordIdentity(id)
-    if (
-      identity === null ||
-      currentPassword.length > MAX_PASSWORD_LENGTH ||
-      !verifyPassword(currentPassword, identity.secretHash)
-    ) {
-      return apiError(403, 'forbidden', "That isn't your current password.")
-    }
-    const replaced = await deps.store.replacePassword(
-      id,
-      identity.secretHash,
-      hashPassword(password),
-    )
+    const replaced = await deps.store.replacePassword(id, check.secretHash, hashPassword(password))
     return replaced
       ? noContent()
       : apiError(409, 'conflict', 'The password was changed in the meantime. Please try again.')

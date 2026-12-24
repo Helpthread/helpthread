@@ -125,6 +125,7 @@ export function AgentProfileScreen({
   const [name, setName] = useState(agent.name)
   const [timezone, setTimezone] = useState(agent.timezone)
   const [role, setRole] = useState<AgentRole>(agent.role)
+  const [rolePassword, setRolePassword] = useState('')
   const [disabled, setDisabled] = useState(agent.status === 'disabled')
   const [currentPassword, setCurrentPassword] = useState('')
   const [password, setPassword] = useState('')
@@ -140,10 +141,13 @@ export function AgentProfileScreen({
   const canSetPassword =
     password.length >= MIN_PASSWORD_LENGTH &&
     password === confirmPassword &&
-    (!isSelf || currentPassword.length > 0)
+    currentPassword.length > 0
+  // The engine asks for the signed-in admin's own password to make an admin.
+  const makingAdmin = isAdmin && role === 'admin' && agent.role !== 'admin'
+  const canSave = !makingAdmin || rolePassword.length > 0
 
   function saveProfile(): void {
-    if (isPending || !canEdit) return
+    if (isPending || !canEdit || !canSave) return
     setError(null)
     startTransition(async () => {
       // Never name `status` on an `invited` Agent: the engine's closed
@@ -151,11 +155,15 @@ export function AgentProfileScreen({
       // every admin Save on a pending invite — even a name fix — into a
       // dead-end conflict. `invited` exits only via invite acceptance.
       const status: 'active' | 'disabled' = disabled ? 'disabled' : 'active'
-      const patch = isAdmin
-        ? agent.status === 'invited'
-          ? { name, timezone, role }
-          : { name, timezone, role, status }
-        : { name, timezone }
+      const patch = {
+        name,
+        timezone,
+        // Only a changed role: naming an unchanged one could ask for a password
+        // this form never showed, if another admin changed it meanwhile.
+        ...(isAdmin && role !== agent.role ? { role } : {}),
+        ...(isAdmin && agent.status !== 'invited' ? { status } : {}),
+        ...(makingAdmin ? { currentPassword: rolePassword } : {}),
+      }
       const result = await invokeAction(patchAgentAction(agent.id, patch))
       if (!result.ok) {
         if (result.code === 'conflict') {
@@ -165,6 +173,7 @@ export function AgentProfileScreen({
         }
         return
       }
+      setRolePassword('')
       showToast({ title: 'Profile saved' })
       router.refresh()
     })
@@ -174,9 +183,7 @@ export function AgentProfileScreen({
     if (isPending || !canSetPassword) return
     setPasswordError(null)
     startTransition(async () => {
-      const result = await invokeAction(
-        setAgentPasswordAction(agent.id, password, isSelf ? currentPassword : undefined),
-      )
+      const result = await invokeAction(setAgentPasswordAction(agent.id, password, currentPassword))
       if (!result.ok) {
         setPasswordError(result.message ?? 'Could not change the password. Please try again.')
         return
@@ -315,6 +322,23 @@ export function AgentProfileScreen({
         </div>
       )}
 
+      {makingAdmin && (
+        <div>
+          <FieldLabel htmlFor="ht-role-password">Your password</FieldLabel>
+          <input
+            id="ht-role-password"
+            type="password"
+            autoComplete="current-password"
+            value={rolePassword}
+            onChange={(event) => setRolePassword(event.target.value)}
+            style={textFieldStyle()}
+          />
+          <p style={{ margin: '6px 0 0', fontSize: 11.5, color: 'var(--ht-ink-dim)' }}>
+            Needed to make someone an admin.
+          </p>
+        </div>
+      )}
+
       {isAdmin && !isSelf && agent.status !== 'invited' && (
         <button
           type="button"
@@ -380,7 +404,7 @@ export function AgentProfileScreen({
 
       {canEdit && (
         <div>
-          <Button variant="primary" disabled={isPending} onClick={saveProfile}>
+          <Button variant="primary" disabled={isPending || !canSave} onClick={saveProfile}>
             Save
           </Button>
         </div>
@@ -448,16 +472,14 @@ export function AgentProfileScreen({
           <div style={{ fontSize: 13, fontWeight: 700 }}>
             {isSelf ? 'Change password' : "Reset this Agent's password"}
           </div>
-          {isSelf && (
-            <input
-              type="password"
-              autoComplete="current-password"
-              placeholder="Current password"
-              value={currentPassword}
-              onChange={(event) => setCurrentPassword(event.target.value)}
-              style={textFieldStyle()}
-            />
-          )}
+          <input
+            type="password"
+            autoComplete="current-password"
+            placeholder={isSelf ? 'Current password' : 'Your own password'}
+            value={currentPassword}
+            onChange={(event) => setCurrentPassword(event.target.value)}
+            style={textFieldStyle()}
+          />
           <input
             type="password"
             autoComplete="new-password"
