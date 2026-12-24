@@ -613,10 +613,12 @@ lockout into a loud refusal if passkey-only provisioning is ever built (§11).
   (`status='disabled'`, re-checked live on every header-required request) or the
   cookie expiring. **Rotating a password does neither.**
 
-  A stolen session already grants everything `POST /agents/{id}/password` grants
-  — full account takeover — so passkey list/rename/revoke (no secret material
-  ever returned, §9) piggyback on an existing blast radius rather than widening
-  it. **The one thing that does widen it is registering a new passkey
+  A stolen session can already act as the Agent until it expires, so passkey
+  list/rename/revoke (no secret material ever returned, §9) piggyback on an
+  existing blast radius rather than widening it. It cannot change the Agent's
+  own password, because `POST /agents/{id}/password` asks for the current one;
+  otherwise it could set a password it knows and pass the step-up below. An
+  **admin's** stolen session can still reset another Agent's password. **The one thing that does widen it is registering a new passkey
   mid-compromise**, which creates access outliving the stolen session entirely.
   That is why §5 exists: step-up means a session-only attacker cannot mint one,
   and §5.3's email means a successful mint is never silent.
@@ -739,6 +741,10 @@ JWT/JOSE crypto.
 
 ## Changelog
 
+- **2026-12-24**: §10 no longer says a stolen session can change the Agent's own
+  password; that now needs the current one (agents-and-auth.md §6). Sign-in also
+  rejects a passkey that was deleted and registered again while its signature was
+  being checked.
 - **2026-07-19** (PR #85, PR #88): initial version. Data model (§2:
   `webauthn_credentials` as its own table, `webauthn_challenges` for single-use),
   origin/RP-ID policy sourced from `HELPTHREAD_UI_BASE_URL` (§3), the seam

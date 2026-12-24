@@ -321,8 +321,11 @@ throughout, extensible without breaking clients.
 - **`DELETE /api/v1/agents/{id}`** (admin) → **hard delete** (cascades identities; `ON DELETE
   SET NULL` un-assigns their conversations). Distinct from disable (`PATCH
   status='disabled'`, the reversible soft-off). Blocked for the last admin.
-- **`POST /api/v1/agents/{id}/password`** (self, or admin reset) `{ password }` →
-  sets/replaces the `password` identity's hash. **Refused (`409`) for an `invited` Agent** —
+- **`POST /api/v1/agents/{id}/password`** (self, or admin reset)
+  `{ password, currentPassword? }` → sets/replaces the `password` identity's hash. **Changing
+  your own password, admins included, requires `currentPassword`** (`400` when missing, `403`
+  when wrong), so a stolen session alone cannot set one. An admin resetting someone else's
+  sends only `password`. **Refused (`409`) for an `invited` Agent** —
   a password on a record whose status gates login off would be an unusable credential with an
   invite token still armed against it; the invite path sets the first password atomically
   with activation, and the admin-set path creates `active` outright (§8). Allowed for
@@ -539,6 +542,14 @@ Everything else is additive — new tables, new endpoints, new screens.
    later.)*
 
 ## Changelog
+
+- **2026-12-24**: **Changing your own password requires the current one** (§6). `INFERRED`
+  engineering fix, not a maintainer decision: the session alone was enough before, which let a
+  stolen session set a password it knew and then pass the passkey step-up (passkeys.md §5).
+  Breaking for an API client that changes its own Agent's password without `currentPassword`.
+  The profile screen gains a "Current password" field, app-first; the design project does not
+  have it yet. An admin's session can still reset another Agent's password with no further
+  check.
 
 - **2026-09-22** (issue #227): **`/setup` bootstrap secret.** `HELPTHREAD_SETUP_SECRET`
   (§6, §9) closes the "first visitor to a public `/setup` URL becomes the permanent admin"

@@ -420,11 +420,15 @@ export function deleteAgent(id: string): Promise<void> {
   return request(`/api/v1/agents/${segment(id)}`, { method: 'DELETE', actingAgent: true })
 }
 
-/** `POST /api/v1/agents/{id}/password` (self, or admin reset). `409` for an `invited` target. */
-export function setAgentPassword(id: string, password: string): Promise<void> {
+/** `POST /api/v1/agents/{id}/password` (self, or admin reset). Your own needs `currentPassword`; `403` when it's wrong. `409` for an `invited` target. */
+export function setAgentPassword(
+  id: string,
+  password: string,
+  currentPassword?: string,
+): Promise<void> {
   return request(`/api/v1/agents/${segment(id)}/password`, {
     method: 'POST',
-    body: { password },
+    body: { password, currentPassword },
     actingAgent: true,
   })
 }

@@ -848,17 +848,35 @@ describe('Agents & Authentication API', () => {
   // --- POST /api/v1/agents/{id}/password ---------------------------------------
 
   describe('POST /agents/{id}/password', () => {
-    it('self may set their own password', async () => {
-      const { api, agentStore } = await freshApi()
-      const self = await createActiveAgent(agentStore, { email: 'self4@example.test' })
-      const res = await api(
-        req('POST', `/api/v1/agents/${self.id}/password`, {
-          agentId: self.id,
-          body: { password: 'brand-new-password' },
-        }),
-      )
-      expect(res.status).toBe(204)
-    })
+    it.each(['agent', 'admin'] as const)(
+      'changing your own password needs the current one (%s)',
+      async (role) => {
+        const { api, agentStore } = await freshApi()
+        const email = 'self4@example.test'
+        const self = await createActiveAgent(agentStore, { email, role })
+        await agentStore.setPassword(self.id, hashPassword('current-password'))
+        const change = (body: Record<string, unknown>) =>
+          api(req('POST', `/api/v1/agents/${self.id}/password`, { agentId: self.id, body }))
+        const signIn = async (password: string) =>
+          (
+            await api(
+              req('POST', '/api/v1/auth/verify', {
+                body: { providerKey: 'password', email, password },
+              }),
+            )
+          ).status
+        const password = 'brand-new-password'
+
+        expect((await change({ password })).status).toBe(400)
+        expect((await change({ password, currentPassword: 'wrong-password' })).status).toBe(403)
+        expect((await change({ password, currentPassword: 'x'.repeat(257) })).status).toBe(403)
+        expect(await signIn('current-password')).toBe(200)
+
+        expect((await change({ password, currentPassword: 'current-password' })).status).toBe(204)
+        expect(await signIn(password)).toBe(200)
+        expect(await signIn('current-password')).toBe(401)
+      },
+    )
 
     it("admin may reset someone else's password", async () => {
       const { api, agentStore } = await freshApi()
