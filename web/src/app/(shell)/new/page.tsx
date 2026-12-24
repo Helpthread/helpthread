@@ -1,6 +1,6 @@
 import { notFound } from 'next/navigation'
 import { type ForwardSource, NewMessageScreen } from '../../../components/NewMessageScreen'
-import { ApiError, getConversation, listMailboxes } from '../../../lib/api'
+import { ApiError, getConversation, getMe, listMailboxes } from '../../../lib/api'
 
 export const metadata = { title: 'New message · Helpthread' }
 
@@ -36,7 +36,8 @@ export default async function NewMessagePage({
   searchParams: Promise<{ forward?: string | string[] }>
 }) {
   const { forward } = await searchParams
-  const [allMailboxes, source] = await Promise.all([
+  const [me, allMailboxes, source] = await Promise.all([
+    getMe(),
     listMailboxes(),
     typeof forward === 'string' ? forwardSource(forward) : null,
   ])
@@ -47,6 +48,7 @@ export default async function NewMessagePage({
   return (
     <NewMessageScreen
       key={source?.id ?? 'new'}
+      agentId={me.id}
       mailboxes={mailboxes}
       defaultMailboxId={preferred?.id ?? null}
       forward={source}

@@ -27,7 +27,7 @@ const MAX_SUBJECT_LENGTH = 255
 const MAX_ADDRESS_LENGTH = 254
 
 /** One bare address: no display name, no list, nothing a mail header could be split on. */
-const ADDRESS = /^[^\s@,;:<>()"\\]+@[^\s@,;:<>()"\\]+\.[^\s@,;:<>()"\\]+$/
+const ADDRESS = /^[^\s\p{Cc}@,;:<>()"\\]+@[^\s\p{Cc}@,;:<>()"\\]+\.[^\s\p{Cc}@,;:<>()"\\]+$/u
 
 const invalid = (message: string) => apiError(400, 'validation_failed', message)
 
@@ -87,7 +87,11 @@ export async function handleCreateConversation(
     return invalid(`subject is required, on one line, up to ${MAX_SUBJECT_LENGTH} characters.`)
   }
 
-  const mailboxId = raw.mailboxId
+  const conversationId = conversationIdFor(actingAgent.id, idempotencyKey)
+  const earlier = await deps.store.getConversation(conversationId)
+  // A retry sends the message the first attempt stored, so it has to go
+  // through that conversation's mailbox, whatever this request names.
+  const mailboxId = earlier?.mailboxId ?? raw.mailboxId
   const mailbox =
     typeof mailboxId === 'string' && isUuid(mailboxId)
       ? await deps.mailboxStore.getMailboxById(mailboxId)
@@ -98,7 +102,8 @@ export async function handleCreateConversation(
   if (mailbox === null || mailbox.status !== 'active' || !canUse(mailbox.id)) {
     return invalid('mailboxId must name a connected mailbox you have access to.')
   }
-  if ((await deps.mailboxStore.getMailboxByAddress(to)) !== null) {
+  const ownAddresses = (await deps.mailboxStore.listMailboxes()).map((m) => m.address.toLowerCase())
+  if (ownAddresses.includes(to.toLowerCase())) {
     return invalid('The recipient (to) is one of your own mailboxes.')
   }
 
@@ -126,7 +131,6 @@ export async function handleCreateConversation(
     throw err
   }
 
-  const conversationId = conversationIdFor(actingAgent.id, idempotencyKey)
   const result = await sendReply(
     {
       conversationId,
