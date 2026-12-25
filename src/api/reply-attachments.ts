@@ -24,7 +24,12 @@ export const MAX_REPLY_ATTACHMENTS = 10
 export const MAX_REPLY_ATTACHMENT_BYTES = 18 * 1024 * 1024
 const MAX_FILENAME_LENGTH = 255
 
-const CONTENT_TYPE = /^[a-z0-9][a-z0-9.+-]{0,99}\/[a-z0-9][a-z0-9.+-]{0,99}$/i
+/**
+ * Not `multipart/*` or `message/*`: mail doesn't allow either to be base64
+ * encoded (RFC 2045 §6.4), and clients then don't show the file.
+ */
+const CONTENT_TYPE =
+  /^(?!multipart\/|message\/)[a-z0-9][a-z0-9.+-]{0,99}\/[a-z0-9][a-z0-9.+-]{0,99}$/i
 
 /** The label keeps these signatures from ever passing for another kind of token. */
 function sign(secret: string, payload: string): string {
@@ -80,6 +85,24 @@ export function resolveAttachments(
   return files
 }
 
+/** The request's body, or `null` once it is over the limit, without reading the rest. */
+async function readFile(request: Request): Promise<Uint8Array | null> {
+  const reader = request.body?.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  while (reader !== undefined) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > MAX_ATTACHMENT_BYTES) {
+      await reader.cancel()
+      return null
+    }
+    chunks.push(value)
+  }
+  return new Uint8Array(Buffer.concat(chunks))
+}
+
 /** `POST /api/v1/conversations/{id}/attachments?filename=…`, with the file as the request body. */
 export async function handleUploadAttachment(
   id: string,
@@ -97,8 +120,8 @@ export async function handleUploadAttachment(
   }
   const tooLarge = () => apiError(400, 'validation_failed', 'A file can be at most 4 MB.')
   if (Number(request.headers.get('Content-Length')) > MAX_ATTACHMENT_BYTES) return tooLarge()
-  const bytes = new Uint8Array(await request.arrayBuffer())
-  if (bytes.byteLength > MAX_ATTACHMENT_BYTES) return tooLarge()
+  const bytes = await readFile(request)
+  if (bytes === null) return tooLarge()
   if (bytes.byteLength === 0) return apiError(400, 'validation_failed', 'The file is empty.')
 
   const declaredType = request.headers.get('Content-Type')?.split(';')[0]?.trim() ?? ''

@@ -666,7 +666,7 @@ export function createInboxApi(deps: InboxApiDeps): (request: Request) => Promis
             keyring: deps.keyring,
             mailDomain: deps.mailDomain,
             authorAgentId: (await resolveActingAgent(request, deps.agents.store))?.id ?? null,
-            ...(deps.attachments !== undefined ? { blobStore: deps.attachments.blobStore } : {}),
+            ...(deps.attachments !== undefined ? { attachments: deps.attachments } : {}),
             ...(deps.openTracking !== undefined ? { openTracking: deps.openTracking } : {}),
             ...(deps.selfEchoGuard !== undefined ? { selfEchoGuard: deps.selfEchoGuard } : {}),
           })

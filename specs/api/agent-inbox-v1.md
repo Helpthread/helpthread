@@ -475,7 +475,8 @@ open to every Agent so the picker works regardless of who authored the library.
 ### 4l. `POST /api/v1/conversations/{id}/attachments?filename=…`: a file for a reply
 
 The request body is the file itself, at most 4 MB (serverless hosts refuse bigger requests), with
-its type in `Content-Type`. `filename` is 1 to 255 characters. One file per request.
+its type in `Content-Type`. An attached email (`message/*`) or `multipart/*` file is sent as
+`application/octet-stream`, so that every mail program shows it. `filename` is 1 to 255 characters. One file per request.
 
 `201 { id, filename, contentType, size }`. Put the `id` in `attachments` when posting the reply
 (§4a): at most 10 files, 18 MB together. An `id` only works in the conversation it was uploaded to.

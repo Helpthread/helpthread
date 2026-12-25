@@ -223,11 +223,17 @@ export const DEFAULT_LEASE_MS = 120_000
  * runtime outcome — hence a throw, not a discriminated result, matching
  * `sendReply`'s "only throw on genuinely unexpected faults" contract.
  */
-export function assertLeaseExceedsSenderBound(sender: EmailSender, leaseMs: number): void {
-  if (!(sender.maxSendMs < leaseMs)) {
+export function assertLeaseExceedsSenderBound(
+  sender: EmailSender,
+  leaseMs: number,
+  /** Files are read under the same lease, before the send. */
+  hasAttachments = false,
+): void {
+  const boundMs = sender.maxSendMs + (hasAttachments ? ATTACHMENT_LOAD_TIMEOUT_MS : 0)
+  if (!(boundMs < leaseMs)) {
     throw new Error(
       `delivery lease (${leaseMs}ms) must strictly exceed the sender's enforced send() bound ` +
-        `(maxSendMs: ${sender.maxSendMs}ms), or a re-claimed retry can race a still-in-flight ` +
+        `(maxSendMs: ${sender.maxSendMs}ms${hasAttachments ? `, plus ${ATTACHMENT_LOAD_TIMEOUT_MS}ms to read its files` : ''}), or a re-claimed retry can race a still-in-flight ` +
         `send into a concurrent double-send (specs/mail/sending.md §3a) — ` +
         `raise the lease or lower the sender's timeout`,
     )
@@ -492,7 +498,11 @@ export async function sendReply(
   // pre-existing from an earlier attempt, both converge here: claim the
   // delivery lease before sending, so a concurrent duplicate call (same key)
   // or the delivery worker cannot also be sending this row right now.
-  assertLeaseExceedsSenderBound(sender, DEFAULT_LEASE_MS)
+  assertLeaseExceedsSenderBound(
+    sender,
+    DEFAULT_LEASE_MS,
+    Boolean(thread.sendEnvelope?.attachments?.length),
+  )
   const claimed = await store.claimThreadForDelivery(thread.id, DEFAULT_LEASE_MS)
   if (claimed === null) {
     // The claim can fail for two different reasons, and conflating them

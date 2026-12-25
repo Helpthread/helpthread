@@ -10,6 +10,7 @@ import { createPgliteDb, type Db } from '../db/client.js'
 import { migrate } from '../db/migrate.js'
 import { runDeliveryWorker } from '../mail/delivery-worker.js'
 import type { Keyring } from '../mail/reply-token.js'
+import { assertLeaseExceedsSenderBound } from '../mail/send.js'
 import type { BlobStore, EmailSender, OutboundEmail } from '../providers/index.js'
 import { type AgentStore, createAgentStore } from '../store/agents.js'
 import { createAssistantStore } from '../store/assistants.js'
@@ -255,6 +256,59 @@ describe('files on replies', () => {
     }
     expect(sent).toHaveLength(0)
     expect((await store.getConversation(id))?.threads).toHaveLength(1)
+  })
+
+  it('lists the files in the answer to the reply, also when it is repeated', async () => {
+    const { id, uploaded, reply } = await setup()
+    const file = await uploaded(id, 'first')
+    for (let i = 0; i < 2; i++) {
+      const res = await reply(id, [file.id])
+      expect(await res.json()).toMatchObject({ attachments: [{ filename: 'a.txt', size: 5 }] })
+    }
+    expect(sent).toHaveLength(1)
+    // A sent reply is never reported as failed over a missing link.
+    const { getSignedUrl } = blobStore
+    blobStore.getSignedUrl = async () => {
+      throw new Error('no link')
+    }
+    const res = await reply(id, [file.id])
+    blobStore.getSignedUrl = getSignedUrl
+    expect(res.status).toBe(201)
+  })
+
+  it('sends an attached email or multipart file as plain bytes', async () => {
+    const { id, uploaded } = await setup()
+    for (const type of ['message/rfc822', 'Multipart/Mixed']) {
+      expect(await uploaded(id, 'x', 'a.eml', type)).toMatchObject({
+        contentType: 'application/octet-stream',
+      })
+    }
+  })
+
+  it('stops reading a file that is too large, whatever size it claims', async () => {
+    const { id, api } = await setup()
+    let read = 0
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        read++
+        controller.enqueue(new Uint8Array(1024 * 1024))
+      },
+    })
+    const res = await api(
+      new Request(`https://x.example.test/api/v1/conversations/${id}/attachments?filename=a`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${TOKEN}` },
+        body,
+        duplex: 'half',
+      } as RequestInit),
+    )
+    expect(res.status).toBe(400)
+    expect(read).toBeLessThan(10)
+  })
+
+  it('refuses a lease too short for reading the files as well', () => {
+    expect(() => assertLeaseExceedsSenderBound(sender, 50_000)).not.toThrow()
+    expect(() => assertLeaseExceedsSenderBound(sender, 50_000, true)).toThrow('read its files')
   })
 
   it('limits the size of a file and of a reply', async () => {

@@ -193,7 +193,11 @@ export async function runDeliveryWorker(
         )
       }
       sender = resolved.sender
-      assertLeaseExceedsSenderBound(sender, leaseMs)
+      assertLeaseExceedsSenderBound(
+        sender,
+        leaseMs,
+        Boolean(claimed.sendEnvelope?.attachments?.length),
+      )
     } catch (err) {
       if (!(err instanceof SenderResolutionError)) {
         // A lease/maxSendMs misconfiguration, or a genuinely unexpected

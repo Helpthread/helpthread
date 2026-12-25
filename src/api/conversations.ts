@@ -430,7 +430,7 @@ export async function handleReply(
     openTracking?: { publicBaseUrl: string }
     selfEchoGuard?: SelfEchoGuardDeps
     /** Holds the files attached to replies (spec §4l). */
-    blobStore?: BlobStore
+    attachments?: { store: ThreadAttachmentStore; blobStore: BlobStore }
     /** HT-70 (spec §3's author-identity forward-carry): the acting Agent's id from `X-Helpthread-Agent-Id`, or `null` when absent/unknown — `src/api/index.ts` resolves this before dispatch. Never an error when absent (spec §9 decision 4). */
     authorAgentId?: string | null
   },
@@ -552,7 +552,7 @@ export async function handleReply(
       mailDomain: deps.mailDomain,
       ...(deps.openTracking !== undefined ? { openTracking: deps.openTracking } : {}),
       ...(deps.selfEchoGuard !== undefined ? { selfEchoGuard: deps.selfEchoGuard } : {}),
-      ...(deps.blobStore !== undefined ? { blobStore: deps.blobStore } : {}),
+      ...(deps.attachments !== undefined ? { blobStore: deps.attachments.blobStore } : {}),
     },
   )
 
@@ -591,7 +591,16 @@ export async function handleReply(
     return apiError(500, 'server_error', 'Internal server error.')
   }
 
-  return json(201, toThreadViewJson(thread))
+  let files: AttachmentViewJson[] | undefined
+  if (deps.attachments !== undefined && thread.sendEnvelope?.attachments?.length) {
+    try {
+      files = (await attachmentViewsByThreadId(conversation.id, deps.attachments)).get(thread.id)
+    } catch (err) {
+      // The reply went out, so an error here would invite sending it again.
+      console.error('[handleReply] could not list the files of a sent reply', err)
+    }
+  }
+  return json(201, toThreadViewJson(thread, files))
 }
 
 /**
@@ -1038,10 +1047,8 @@ function toConversationSummaryJson(row: {
 
 /**
  * Map one `StoredThread` to its wire shape. `attachments` defaults to `[]` —
- * every caller EXCEPT {@link handleGetConversation} passes none, because a
- * thread this API just created (a reply or a note) cannot yet have any
- * (HT-46: attachments are inbound-only, and only `handleGetConversation`'s
- * deps carry the `ThreadAttachmentStore`/`BlobStore` needed to look them up).
+ * every caller except {@link handleGetConversation} and {@link handleReply}
+ * passes none, because notes and drafts can't have any.
  *
  * Exported (HT-70): `src/api/drafts.ts`'s handlers build the SAME
  * `ThreadView` shape for a draft row (a draft IS a thread, per the
