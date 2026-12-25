@@ -771,6 +771,33 @@ describe('Agents & Authentication API', () => {
       expect(await patch({ role: 'agent' })).toBe(200)
     })
 
+    it('a password-free role: admin never undoes a demotion that lands meanwhile', async () => {
+      const { api, agentStore } = await freshApi()
+      const admin = await createActiveAgent(agentStore, {
+        email: 'racer@example.test',
+        role: 'admin',
+      })
+      const other = await createActiveAgent(agentStore, {
+        email: 'demoted@example.test',
+        role: 'admin',
+      })
+      const getAgent = agentStore.getAgent.bind(agentStore)
+      agentStore.getAgent = async (id) => {
+        const agent = await getAgent(id)
+        if (id === other.id) await agentStore.updateAgent(id, { role: 'agent' })
+        return agent
+      }
+
+      const res = await api(
+        req('PATCH', `/api/v1/agents/${other.id}`, {
+          agentId: admin.id,
+          body: { role: 'admin', name: 'Renamed' },
+        }),
+      )
+      expect(res.status).toBe(200)
+      expect((await res.json()).agent).toMatchObject({ role: 'agent', name: 'Renamed' })
+    })
+
     it('email is never settable — 400 regardless of actor', async () => {
       const { api, agentStore } = await freshApi()
       const admin = await createActiveAgent(agentStore, {

@@ -630,9 +630,15 @@ export async function handlePatchAgent(
         'An invited Agent cannot have its status changed via PATCH — it activates only by accepting its invite.',
       )
     }
-    if (patch.role === 'admin' && current.role !== 'admin') {
-      const check = await checkOwnPassword(actingAgent, body.currentPassword, deps.store)
-      if (!check.ok) return check.response
+    if (patch.role === 'admin') {
+      if (current.role === 'admin') {
+        // Nothing to change, so no password was asked for. Leave the role out of
+        // the write: if the target is demoted meanwhile, this must not undo it.
+        delete patch.role
+      } else {
+        const check = await checkOwnPassword(actingAgent, body.currentPassword, deps.store)
+        if (!check.ok) return check.response
+      }
     }
   }
 

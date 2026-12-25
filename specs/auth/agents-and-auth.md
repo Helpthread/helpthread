@@ -314,7 +314,8 @@ throughout, extensible without breaking clients.
   role?, status?, timezone?, currentPassword? }`. **No `email`** — immutable in v1 (§3.2);
   re-create the Agent to change it. `role`/`status` changes are admin-only and bound by §5's last-admin
   invariant. Making someone an admin requires the acting admin's own `currentPassword`,
-  answered as in `/password` below. **`status` is a lifecycle, not a free field:** PATCH may
+  answered as in `/password` below; naming `admin` for someone who already is one asks for
+  nothing and leaves the role as it is. **`status` is a lifecycle, not a free field:** PATCH may
   only toggle `active` ↔ `disabled`. `invited` is neither a settable target nor a PATCH-able source — an `invited`
   Agent leaves that status only through invite acceptance, or by being deleted and
   re-created; any PATCH naming an `invited` Agent's `status` in either direction is `409`.
@@ -328,7 +329,7 @@ throughout, extensible without breaking clients.
   `{ password, currentPassword }` → sets/replaces the `password` identity's hash.
   **`currentPassword` is the acting Agent's own, also when an admin resets someone else's**
   (`400` when missing, `403` when wrong or when the acting Agent has no password, `409` when
-  your own is replaced while being checked), so a stolen session alone cannot set one.
+  you are setting your own and it is replaced while being checked), so a stolen session alone cannot set one.
   **Refused (`409`) for an `invited` Agent** —
   a password on a record whose status gates login off would be an unusable credential with an
   invite token still armed against it; the invite path sets the first password atomically
