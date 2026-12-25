@@ -127,6 +127,14 @@ export function AgentProfileScreen({
   const [role, setRole] = useState<AgentRole>(agent.role)
   const [rolePassword, setRolePassword] = useState('')
   const [disabled, setDisabled] = useState(agent.status === 'disabled')
+  // A refresh can bring a role or status another admin set meanwhile. Show it,
+  // so the next save doesn't quietly put the old one back.
+  const [loaded, setLoaded] = useState({ role: agent.role, status: agent.status })
+  if (loaded.role !== agent.role || loaded.status !== agent.status) {
+    setLoaded({ role: agent.role, status: agent.status })
+    setRole(agent.role)
+    setDisabled(agent.status === 'disabled')
+  }
   const [currentPassword, setCurrentPassword] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -158,10 +166,11 @@ export function AgentProfileScreen({
       const patch = {
         name,
         timezone,
-        // Only a changed role: naming an unchanged one could ask for a password
-        // this form never showed, if another admin changed it meanwhile.
+        // Only a changed role or status: naming an unchanged one could undo
+        // what another admin set meanwhile, or ask for a password this form
+        // never showed.
         ...(isAdmin && role !== agent.role ? { role } : {}),
-        ...(isAdmin && agent.status !== 'invited' ? { status } : {}),
+        ...(isAdmin && agent.status !== 'invited' && status !== agent.status ? { status } : {}),
         ...(makingAdmin ? { currentPassword: rolePassword } : {}),
       }
       const result = await invokeAction(patchAgentAction(agent.id, patch))
