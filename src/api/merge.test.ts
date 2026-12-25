@@ -320,6 +320,65 @@ describe('/api/v1/conversations/{id}/merge', () => {
     expect(await res.json()).toMatchObject({ bodyText: 'on its way', deliveryStatus: 'sent' })
   })
 
+  it("won't move a draft awaiting review into another mailbox's conversation", async () => {
+    const { conversation, merge, otherMailbox, store, db } = await setup()
+    const source = await conversation('a')
+    const sameMailbox = await conversation('b')
+    const elsewhere = await conversation('c', { mailboxId: otherMailbox.id })
+    const assistant = await createAssistantStore(db).create({
+      name: 'Helper',
+      module: 'test',
+      tokenHash: 'x',
+    })
+    await store.appendDraft(source, {
+      assistantId: assistant.id,
+      bodyText: 'suggested',
+      fromAddress: SUPPORT_ADDRESS,
+      idempotencyKey: 'd',
+    })
+    expect((await merge(elsewhere, source)).status).toBe(409)
+    expect((await merge(sameMailbox, source)).status).toBe(200)
+  })
+
+  it('wakes a pending conversation at the earlier of the two snooze times', async () => {
+    const { conversation, merge, store } = await setup()
+    const [soon, later] = [new Date(Date.now() + 3_600_000), new Date(Date.now() + 7_200_000)]
+    const pending = async (subject: string, snoozedUntil: Date | null) => {
+      const id = await conversation(subject)
+      await store.setConversationStatus(id, 'pending', { snoozedUntil })
+      return id
+    }
+    const target = await pending('a', null)
+    expect((await merge(target, await pending('b', later))).status).toBe(200)
+    expect((await store.getConversation(target))?.snoozedUntil).toEqual(later)
+    await merge(target, await pending('c', soon))
+    expect((await store.getConversation(target))?.snoozedUntil).toEqual(soon)
+    // Open work stays open.
+    const open = await conversation('d')
+    expect(await (await merge(open, target)).json()).toMatchObject({ status: 'active' })
+    expect((await store.getConversation(open))?.snoozedUntil).toBeNull()
+  })
+
+  it('finds a message that is moved while its conversation is being read', async () => {
+    const { conversation, merge, store, db } = await setup()
+    const target = await conversation('a')
+    const source = await conversation('b')
+    const threadId = (await store.getConversation(source))?.threads[0]?.id as string
+    let merged = false
+    const reader = createConversationStore({
+      transaction: (fn) => db.transaction(fn),
+      close: () => db.close(),
+      query: async (sql, params) => {
+        if (!merged && sql.includes('FROM threads WHERE conversation_id')) {
+          merged = true
+          await merge(target, source)
+        }
+        return db.query(sql, params)
+      },
+    })
+    expect((await reader.getConversationByThreadId(threadId))?.id).toBe(target)
+  })
+
   it('only offers and accepts conversations with the same customer', async () => {
     const { conversation, merge, candidates, store, texts } = await setup()
     const target = await conversation('a')

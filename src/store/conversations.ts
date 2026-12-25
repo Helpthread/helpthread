@@ -842,7 +842,7 @@ export interface ConversationStore {
    * `null` when either is missing, deleted or spam. `'different-customer'`
    * because a customer can read everything sent in their own conversation.
    * `'undelivered-reply'` when the source has a reply that isn't recorded as
-   * sent and the target belongs to another mailbox: a retry looks up the
+   * sent, or a draft awaiting review, and the target belongs to another mailbox: a retry looks up the
    * mailbox through the conversation, so it could no longer go out from the
    * address it was written for.
    */
@@ -2220,6 +2220,10 @@ export function createConversationStore(db: Db): ConversationStore {
         `SELECT ${THREAD_COLUMNS} FROM threads WHERE conversation_id = $1 ORDER BY created_at, id`,
         [conversationRow.id],
       )
+      // A merge moved it between the two reads. Look again where it went.
+      if (!threadRows.some((row) => row.id === threadId.toLowerCase())) {
+        return this.getConversationByThreadId(threadId, options)
+      }
 
       return {
         ...toStoredConversation(conversationRow),
@@ -2265,6 +2269,9 @@ export function createConversationStore(db: Db): ConversationStore {
     async mergeConversation({ targetId, sourceId, agentId, supportAddress }) {
       return db.transaction(async (tx) => {
         // Both rows locked in one fixed order, so two merges can't deadlock.
+        // NO KEY: recording a reply as sent locks its thread, then writes an
+        // event pointing at the conversation. A plain FOR UPDATE would block
+        // that event while waiting here for the thread.
         const rows = await tx.query<{
           id: string
           number: number
@@ -2275,7 +2282,7 @@ export function createConversationStore(db: Db): ConversationStore {
         }>(
           `SELECT id, number, subject, status, mailbox_id, ${NORMALIZED('customer_email')} AS customer
            FROM conversations WHERE id IN ($1, $2) AND status NOT IN ('deleted', 'spam')
-           ORDER BY id FOR UPDATE`,
+           ORDER BY id FOR NO KEY UPDATE`,
           [targetId, sourceId],
         )
         const target = rows.find((row) => row.id === targetId)
@@ -2286,7 +2293,9 @@ export function createConversationStore(db: Db): ConversationStore {
         if (target.mailbox_id !== source.mailbox_id) {
           const undelivered = await tx.query(
             `SELECT 1 FROM threads
-             WHERE conversation_id = $1 AND delivery_status IN ('pending', 'failed') LIMIT 1`,
+             WHERE conversation_id = $1
+               AND (delivery_status IN ('pending', 'failed') OR draft_status = 'awaiting_review')
+             LIMIT 1`,
             [sourceId],
           )
           if (undelivered.length > 0) return 'undelivered-reply'
@@ -2304,7 +2313,10 @@ export function createConversationStore(db: Db): ConversationStore {
            SET tags = t.tags || (
                  SELECT coalesce(jsonb_agg(tag), '[]'::jsonb)
                  FROM jsonb_array_elements(s.tags) tag WHERE NOT t.tags @> tag),
-               assignee_agent_id = coalesce(t.assignee_agent_id, s.assignee_agent_id)
+               assignee_agent_id = coalesce(t.assignee_agent_id, s.assignee_agent_id),
+               -- Whichever wakes first, so that no follow-up is lost.
+               snoozed_until = CASE WHEN t.status = 'pending'
+                 THEN least(t.snoozed_until, s.snoozed_until) END
            FROM conversations s WHERE t.id = $1 AND s.id = $2`,
           [targetId, sourceId],
         )

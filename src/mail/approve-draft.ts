@@ -229,8 +229,8 @@ export async function approveDraft(
   if (claimed === null) {
     // Same two-reasons disambiguation as sendReply's own claim-failure
     // handling (./send.ts) — re-read to tell "someone else is already
-    // sending it" from "it already sent."
-    const current = await store.getConversation(resolved.conversationId, {
+    // sending it" from "it already sent." By thread: a merge may have moved it.
+    const current = await store.getConversationByThreadId(resolved.id, {
       includeDeleted: false,
     })
     const currentThread = current?.threads.find((t) => t.id === resolved.id)

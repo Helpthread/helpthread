@@ -502,7 +502,8 @@ export async function sendReply(
     // Re-reading the thread is the only way to tell these apart; a `'sent'`
     // reading resolves to the same success-replay result the early check
     // above returns.
-    const current = await store.getConversation(input.conversationId)
+    // By thread, because a merge may have moved it.
+    const current = await store.getConversationByThreadId(thread.id)
     const currentThread = current?.threads.find((t) => t.id === thread.id)
     if (currentThread?.deliveryStatus === 'sent') {
       return {

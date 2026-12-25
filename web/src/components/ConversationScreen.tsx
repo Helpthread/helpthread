@@ -1860,7 +1860,7 @@ export function ConversationScreen({
             setLocalStatus(merged.status)
             setTags(merged.tags)
             setAssigneeAgentId(merged.assigneeAgentId)
-            showToast({ title: `Merged #${source.number} into this conversation` })
+            showToast({ title: `Merged #${source.number} into #${merged.number}` })
             router.refresh()
           }}
         />

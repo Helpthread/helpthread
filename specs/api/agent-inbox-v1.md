@@ -484,7 +484,8 @@ no access to answers `404`, the same as one that doesn't exist.
 
 A merge can't be undone. The conversation in the URL keeps its number, subject and mailbox. It
 gains the other's tags, and its assignee if it had none. If it was closed and the other wasn't, it
-becomes active. An internal note records the merge.
+becomes active. If it is pending, it wakes at the earlier of the two snooze times. An internal note
+records the merge.
 
 The emptied conversation is retired: it answers `404` everywhere, as after §4d. Mail that answers
 one of its old messages lands in the merged conversation (threading.md §5).
@@ -493,8 +494,9 @@ Only conversations with the same customer can be merged (`400` otherwise), becau
 read everything sent in their own conversation. Spam can't be merged, in either direction (`404`).
 
 `409 conflict` when the two belong to different mailboxes and the one named in the body has a reply
-that isn't recorded as sent. Retries send from the conversation's own mailbox, so moving that reply
-would strand it. Merging the other way round works.
+that isn't recorded as sent, or a draft awaiting review. Retries send from the conversation's own
+mailbox, so moving either could strand it. Merging the other way round works, unless this one has
+such a reply or draft too.
 
 A merge sends no event of its own. Reopening a closed conversation sends
 `conversation.status_changed`, as it always does. An `Idempotency-Key` used in the emptied

@@ -97,7 +97,7 @@ export async function handleMergeConversation(
     return apiError(
       409,
       'conflict',
-      "That conversation has a reply that hasn't been delivered, and it belongs to another mailbox. Open it and merge this one into it instead.",
+      "That conversation belongs to another mailbox, and has a reply that hasn't been delivered or a draft waiting for review. Finish that first, or open it and merge this one into it instead.",
     )
   }
   return json(200, toConversationSummaryJson(merged))
