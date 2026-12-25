@@ -46,6 +46,8 @@ export interface CreateAgentActionInput {
   role: AgentRole
   sendInvite: boolean
   password?: string
+  /** The signed-in admin's own password; needed when `role` is `admin`. */
+  currentPassword?: string
 }
 
 export interface CreateAgentActionResult extends AgentActionResult {
@@ -70,6 +72,8 @@ export interface PatchAgentActionInput {
   timezone?: string
   role?: AgentRole
   status?: 'active' | 'disabled'
+  /** The signed-in admin's own password; needed to make someone an admin. */
+  currentPassword?: string
 }
 
 export async function patchAgentAction(
@@ -99,7 +103,7 @@ export async function deleteAgentAction(id: string): Promise<AgentActionResult> 
 export async function setAgentPasswordAction(
   id: string,
   password: string,
-  currentPassword?: string,
+  currentPassword: string,
 ): Promise<AgentActionResult> {
   try {
     await setAgentPassword(id, password, currentPassword)

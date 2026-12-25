@@ -34,6 +34,7 @@ const MAIL_DOMAIN = 'mail.example.test'
 const SUPPORT_ADDRESS = 'support@example.test'
 const UI_BASE_URL = 'https://desk.example.test'
 const KEYRING: Keyring = { current: { keyId: 'k1', secret: 'a'.repeat(32) } }
+const ADMIN_PASSWORD = 'the-acting-admins-password'
 const AGENT_HEADER = 'X-Helpthread-Agent-Id'
 /** The default `/setup` bootstrap secret (issue #227) every `freshApi()` call configures unless `setupSecret: null` asks for it to be left unset. */
 const SETUP_SECRET = 'test-setup-secret-for-the-agents-and-auth-suite'
@@ -568,6 +569,36 @@ describe('Agents & Authentication API', () => {
       expect(neither.status).toBe(400)
     })
 
+    it.each([{ sendInvite: true }, { password: 'admin-set-password' }])(
+      "creating an admin needs the acting admin's own password (%o)",
+      async (provisioning) => {
+        const { api, agentStore } = await freshApi()
+        const admin = await createActiveAgent(agentStore, { role: 'admin' })
+        await agentStore.setPassword(admin.id, hashPassword(ADMIN_PASSWORD))
+        const create = async (body: Record<string, unknown>) =>
+          (
+            await api(
+              req('POST', '/api/v1/agents', {
+                agentId: admin.id,
+                body: {
+                  name: 'New Admin',
+                  email: 'new-admin@example.test',
+                  role: 'admin',
+                  ...provisioning,
+                  ...body,
+                },
+              }),
+            )
+          ).status
+
+        expect(await create({})).toBe(400)
+        expect(await create({ currentPassword: 'wrong-password' })).toBe(403)
+        expect(await agentStore.listAgents()).toHaveLength(1)
+
+        expect(await create({ currentPassword: ADMIN_PASSWORD })).toBe(201)
+      },
+    )
+
     it('409s on a duplicate email', async () => {
       const { api, agentStore } = await freshApi()
       const admin = await createActiveAgent(agentStore, {
@@ -696,12 +727,18 @@ describe('Agents & Authentication API', () => {
         email: 'admin8@example.test',
         role: 'admin',
       })
+      await agentStore.setPassword(admin.id, hashPassword(ADMIN_PASSWORD))
       const other = await createActiveAgent(agentStore, { email: 'other3@example.test' })
 
       const res = await api(
         req('PATCH', `/api/v1/agents/${other.id}`, {
           agentId: admin.id,
-          body: { role: 'admin', status: 'disabled', name: 'Changed' },
+          body: {
+            role: 'admin',
+            currentPassword: ADMIN_PASSWORD,
+            status: 'disabled',
+            name: 'Changed',
+          },
         }),
       )
       expect(res.status).toBe(200)
@@ -709,6 +746,56 @@ describe('Agents & Authentication API', () => {
         agent: { role: string; status: string; name: string }
       }
       expect(body.agent).toMatchObject({ role: 'admin', status: 'disabled', name: 'Changed' })
+    })
+
+    it("making someone an admin needs the acting admin's own password", async () => {
+      const { api, agentStore } = await freshApi()
+      const admin = await createActiveAgent(agentStore, {
+        email: 'promoter@example.test',
+        role: 'admin',
+      })
+      await agentStore.setPassword(admin.id, hashPassword(ADMIN_PASSWORD))
+      const other = await createActiveAgent(agentStore, { email: 'promoted@example.test' })
+      const patch = async (body: Record<string, unknown>) =>
+        (await api(req('PATCH', `/api/v1/agents/${other.id}`, { agentId: admin.id, body }))).status
+
+      expect(await patch({ role: 'admin' })).toBe(400)
+      expect(await patch({ role: 'admin', currentPassword: 'wrong-password' })).toBe(403)
+      expect((await agentStore.getAgent(other.id))?.role).toBe('agent')
+
+      expect(await patch({ role: 'admin', currentPassword: ADMIN_PASSWORD })).toBe(200)
+      expect((await agentStore.getAgent(other.id))?.role).toBe('admin')
+
+      // Already an admin, or no longer to be one: nothing to protect.
+      expect(await patch({ role: 'admin' })).toBe(200)
+      expect(await patch({ role: 'agent' })).toBe(200)
+    })
+
+    it('a password-free role: admin never undoes a demotion that lands meanwhile', async () => {
+      const { api, agentStore } = await freshApi()
+      const admin = await createActiveAgent(agentStore, {
+        email: 'racer@example.test',
+        role: 'admin',
+      })
+      const other = await createActiveAgent(agentStore, {
+        email: 'demoted@example.test',
+        role: 'admin',
+      })
+      const getAgent = agentStore.getAgent.bind(agentStore)
+      agentStore.getAgent = async (id) => {
+        const agent = await getAgent(id)
+        if (id === other.id) await agentStore.updateAgent(id, { role: 'agent' })
+        return agent
+      }
+
+      const res = await api(
+        req('PATCH', `/api/v1/agents/${other.id}`, {
+          agentId: admin.id,
+          body: { role: 'admin', name: 'Renamed' },
+        }),
+      )
+      expect(res.status).toBe(200)
+      expect((await res.json()).agent).toMatchObject({ role: 'agent', name: 'Renamed' })
     })
 
     it('email is never settable — 400 regardless of actor', async () => {
@@ -901,20 +988,32 @@ describe('Agents & Authentication API', () => {
       expect((await read(self.id))?.secretHash).toBe(reset)
     })
 
-    it("admin may reset someone else's password", async () => {
+    it("an admin resetting someone else's password needs their own", async () => {
       const { api, agentStore } = await freshApi()
       const admin = await createActiveAgent(agentStore, {
         email: 'admin15@example.test',
         role: 'admin',
       })
+      await agentStore.setPassword(admin.id, hashPassword(ADMIN_PASSWORD))
       const other = await createActiveAgent(agentStore, { email: 'other7@example.test' })
-      const res = await api(
-        req('POST', `/api/v1/agents/${other.id}/password`, {
-          agentId: admin.id,
-          body: { password: 'admin-reset-password' },
-        }),
-      )
-      expect(res.status).toBe(204)
+      await agentStore.setPassword(other.id, hashPassword('their-own-password'))
+      const before = (await agentStore.getPasswordIdentity(other.id))?.secretHash
+      const reset = async (body: Record<string, unknown>) =>
+        (
+          await api(
+            req('POST', `/api/v1/agents/${other.id}/password`, {
+              agentId: admin.id,
+              body: { password: 'admin-reset-password', ...body },
+            }),
+          )
+        ).status
+
+      expect(await reset({})).toBe(400)
+      expect(await reset({ currentPassword: 'their-own-password' })).toBe(403)
+      expect((await agentStore.getPasswordIdentity(other.id))?.secretHash).toBe(before)
+
+      expect(await reset({ currentPassword: ADMIN_PASSWORD })).toBe(204)
+      expect((await agentStore.getPasswordIdentity(other.id))?.secretHash).not.toBe(before)
     })
 
     it("403s for a non-admin trying to set SOMEONE ELSE's password", async () => {
@@ -959,13 +1058,14 @@ describe('Agents & Authentication API', () => {
         email: 'admin17@example.test',
         role: 'admin',
       })
+      await agentStore.setPassword(admin.id, hashPassword(ADMIN_PASSWORD))
       const disabled = await createActiveAgent(agentStore, { email: 'disabled3@example.test' })
       await agentStore.updateAgent(disabled.id, { status: 'disabled' })
 
       const res = await api(
         req('POST', `/api/v1/agents/${disabled.id}/password`, {
           agentId: admin.id,
-          body: { password: 'reset-while-disabled' },
+          body: { password: 'reset-while-disabled', currentPassword: ADMIN_PASSWORD },
         }),
       )
       expect(res.status).toBe(204)

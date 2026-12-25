@@ -383,13 +383,14 @@ export async function listAgents(): Promise<Agent[]> {
   return agents
 }
 
-/** `POST /api/v1/agents` (admin) — exactly one of `sendInvite: true` or `password` (engine-validated). */
+/** `POST /api/v1/agents` (admin) — exactly one of `sendInvite: true` or `password` (engine-validated). Creating an admin needs the acting admin's own `currentPassword`; `403` when it's wrong. */
 export function createAgent(input: {
   name: string
   email: string
   role: AgentRole
   sendInvite: boolean
   password?: string
+  currentPassword?: string
 }): Promise<{ agent: Agent; inviteSent: boolean }> {
   return request('/api/v1/agents', { method: 'POST', body: input, actingAgent: true })
 }
@@ -402,10 +403,16 @@ export async function getAgent(id: string): Promise<Agent> {
   return agent
 }
 
-/** `PATCH /api/v1/agents/{id}` — admin for anyone; self for own `name`/`timezone`. No `email` (immutable in v1). */
+/** `PATCH /api/v1/agents/{id}` — admin for anyone; self for own `name`/`timezone`. No `email` (immutable in v1). Making someone an admin needs the acting admin's own `currentPassword`; `403` when it's wrong. */
 export async function patchAgent(
   id: string,
-  input: { name?: string; timezone?: string; role?: AgentRole; status?: 'active' | 'disabled' },
+  input: {
+    name?: string
+    timezone?: string
+    role?: AgentRole
+    status?: 'active' | 'disabled'
+    currentPassword?: string
+  },
 ): Promise<Agent> {
   const { agent } = await request<{ agent: Agent }>(`/api/v1/agents/${segment(id)}`, {
     method: 'PATCH',
@@ -420,11 +427,11 @@ export function deleteAgent(id: string): Promise<void> {
   return request(`/api/v1/agents/${segment(id)}`, { method: 'DELETE', actingAgent: true })
 }
 
-/** `POST /api/v1/agents/{id}/password` (self, or admin reset). Your own needs `currentPassword`; `403` when it's wrong. `409` for an `invited` target. */
+/** `POST /api/v1/agents/{id}/password` (self, or admin reset). `currentPassword` is the acting Agent's own; `403` when it's wrong. `409` for an `invited` target. */
 export function setAgentPassword(
   id: string,
   password: string,
-  currentPassword?: string,
+  currentPassword: string,
 ): Promise<void> {
   return request(`/api/v1/agents/${segment(id)}/password`, {
     method: 'POST',

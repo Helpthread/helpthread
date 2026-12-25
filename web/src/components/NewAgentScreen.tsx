@@ -19,6 +19,7 @@
  */
 
 import { useRouter } from 'next/navigation'
+import type { CSSProperties } from 'react'
 import { useState, useTransition } from 'react'
 import { createAgentAction } from '../lib/agent-actions'
 import type { AgentRole } from '../lib/api-types'
@@ -27,6 +28,19 @@ import { TextInput } from './ds/core/TextInput'
 import { useToast } from './Toaster'
 
 const MIN_PASSWORD_LENGTH = 8
+
+const PASSWORD_INPUT_STYLE: CSSProperties = {
+  width: '100%',
+  boxSizing: 'border-box',
+  fontFamily: 'var(--ht-sans)',
+  fontSize: 12.5,
+  color: 'var(--ht-ink)',
+  background: 'var(--ht-bg)',
+  border: '1px solid var(--ht-divider)',
+  borderRadius: 'var(--ht-radius-sm)',
+  padding: '6px 10px',
+  outline: 'none',
+}
 
 function SegmentedControl<T extends string>({
   options,
@@ -106,13 +120,15 @@ export function NewAgentScreen() {
   const [email, setEmail] = useState('')
   const [sendInvite, setSendInvite] = useState(true)
   const [password, setPassword] = useState('')
+  const [currentPassword, setCurrentPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
 
   const name = `${firstName.trim()} ${lastName.trim()}`.trim()
   const canSubmit =
     name.length > 0 &&
     email.trim().length > 0 &&
-    (sendInvite || password.length >= MIN_PASSWORD_LENGTH)
+    (sendInvite || password.length >= MIN_PASSWORD_LENGTH) &&
+    (role !== 'admin' || currentPassword.length > 0)
 
   function submit(): void {
     if (isPending || !canSubmit) return
@@ -126,6 +142,7 @@ export function NewAgentScreen() {
           role,
           sendInvite,
           ...(sendInvite ? {} : { password }),
+          ...(role === 'admin' ? { currentPassword } : {}),
         })
       } catch {
         // The action invocation itself rejected (network) — surface the same
@@ -273,21 +290,27 @@ export function NewAgentScreen() {
               autoComplete="new-password"
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              style={{
-                width: '100%',
-                boxSizing: 'border-box',
-                fontFamily: 'var(--ht-sans)',
-                fontSize: 12.5,
-                color: 'var(--ht-ink)',
-                background: 'var(--ht-bg)',
-                border: '1px solid var(--ht-divider)',
-                borderRadius: 'var(--ht-radius-sm)',
-                padding: '6px 10px',
-                outline: 'none',
-              }}
+              style={PASSWORD_INPUT_STYLE}
             />
             <p style={{ margin: '6px 0 0', fontSize: 11.5, color: 'var(--ht-ink-dim)' }}>
               At least {MIN_PASSWORD_LENGTH} characters. Share it with the Agent yourself.
+            </p>
+          </div>
+        )}
+
+        {role === 'admin' && (
+          <div>
+            <FieldLabel htmlFor="ht-new-agent-current-password">Your password</FieldLabel>
+            <input
+              id="ht-new-agent-current-password"
+              type="password"
+              autoComplete="current-password"
+              value={currentPassword}
+              onChange={(event) => setCurrentPassword(event.target.value)}
+              style={PASSWORD_INPUT_STYLE}
+            />
+            <p style={{ margin: '6px 0 0', fontSize: 11.5, color: 'var(--ht-ink-dim)' }}>
+              Needed to add an admin.
             </p>
           </div>
         )}

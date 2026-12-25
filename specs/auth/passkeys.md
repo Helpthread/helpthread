@@ -618,8 +618,9 @@ lockout into a loud refusal if passkey-only provisioning is ever built (§11).
   existing blast radius rather than widening it. It cannot change the Agent's
   own password, because `POST /agents/{id}/password` asks for the current one;
   otherwise it could set a password it knows and pass the step-up below. An
-  **admin's** stolen session can still reset another Agent's password. **The one thing that does widen it is registering a new passkey
-  mid-compromise**, which creates access outliving the stolen session entirely.
+  admin's cannot reset another Agent's or make an admin either, for the same
+  reason (agents-and-auth.md §6). **The one thing that does widen it is
+  registering a new passkey mid-compromise**, which creates access outliving the stolen session entirely.
   That is why §5 exists: step-up means a session-only attacker cannot mint one,
   and §5.3's email means a successful mint is never silent.
 - **No account enumeration** — §6.2's options endpoint takes no identifying input
