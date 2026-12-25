@@ -824,6 +824,37 @@ export interface ConversationStore {
   deleteConversation(conversationId: string): Promise<boolean>
 
   /**
+   * The conversations that can be merged into `conversationId`: the same
+   * customer's others, newest activity first, without spam or deleted ones.
+   * `mailboxIds` limits them to an Agent's mailboxes (plus those with no
+   * mailbox on record); `null` means every mailbox.
+   */
+  listMergeCandidates(
+    conversationId: string,
+    mailboxIds: string[] | null,
+  ): Promise<ConversationSummary[]>
+
+  /**
+   * Move every message of `sourceId` into `targetId`, then retire the source
+   * (specs/api/agent-inbox-v1.md §4k). There is no way back. Mail that later
+   * answers one of the moved messages lands in the target.
+   *
+   * `null` when either is missing, deleted or spam. `'different-customer'`
+   * because a customer can read everything sent in their own conversation.
+   * `'undelivered-reply'` when the source has a reply that isn't recorded as
+   * sent, or a draft awaiting review, and the target belongs to another mailbox: a retry looks up the
+   * mailbox through the conversation, so it could no longer go out from the
+   * address it was written for.
+   */
+  mergeConversation(input: {
+    targetId: string
+    sourceId: string
+    agentId: string
+    /** From address recorded on the note left in the target. */
+    supportAddress: string
+  }): Promise<ConversationSummary | null | 'different-customer' | 'undelivered-reply'>
+
+  /**
    * Replace a conversation's whole tag set — the write path behind `PUT
    * /api/v1/conversations/{id}/tags` (specs/api/agent-inbox-v1.md §4e,
    * v1.1). Persists `tags` VERBATIM — normalization (trim, lowercase,
@@ -2189,6 +2220,10 @@ export function createConversationStore(db: Db): ConversationStore {
         `SELECT ${THREAD_COLUMNS} FROM threads WHERE conversation_id = $1 ORDER BY created_at, id`,
         [conversationRow.id],
       )
+      // A merge moved it between the two reads. Look again where it went.
+      if (!threadRows.some((row) => row.id === threadId.toLowerCase())) {
+        return this.getConversationByThreadId(threadId, options)
+      }
 
       return {
         ...toStoredConversation(conversationRow),
@@ -2213,6 +2248,107 @@ export function createConversationStore(db: Db): ConversationStore {
         [conversationId],
       )
       return rows.length === 1
+    },
+
+    async listMergeCandidates(conversationId, mailboxIds) {
+      const rows = await db.query<ConversationSummaryRow>(
+        `SELECT c.id, c.number, c.subject, c.customer_email, c.status, c.tags, c.assignee_agent_id, c.snoozed_until, c.created_at, c.updated_at, ${THREAD_COUNT_SUBQUERY}, ${LATEST_BODY_TEXT_SUBQUERY}
+         FROM conversations c
+         WHERE c.id <> $1
+           AND c.status NOT IN ('deleted', 'spam')
+           AND ${NORMALIZED('c.customer_email')} =
+             (SELECT ${NORMALIZED('customer_email')} FROM conversations WHERE id = $1)
+           AND ($2::uuid[] IS NULL OR c.mailbox_id IS NULL OR c.mailbox_id = ANY($2::uuid[]))
+         ORDER BY c.updated_at DESC, c.id DESC
+         LIMIT 50`,
+        [conversationId, mailboxIds === null ? null : `{${mailboxIds.join(',')}}`],
+      )
+      return rows.map(toConversationSummary)
+    },
+
+    async mergeConversation({ targetId, sourceId, agentId, supportAddress }) {
+      return db.transaction(async (tx) => {
+        // Both rows locked in one fixed order, so two merges can't deadlock.
+        // NO KEY: recording a reply as sent locks its thread, then writes an
+        // event pointing at the conversation. A plain FOR UPDATE would block
+        // that event while waiting here for the thread.
+        const rows = await tx.query<{
+          id: string
+          number: number
+          subject: string
+          customer: string
+          status: string
+          mailbox_id: string | null
+        }>(
+          `SELECT id, number, subject, status, mailbox_id, ${NORMALIZED('customer_email')} AS customer
+           FROM conversations WHERE id IN ($1, $2) AND status NOT IN ('deleted', 'spam')
+           ORDER BY id FOR NO KEY UPDATE`,
+          [targetId, sourceId],
+        )
+        const target = rows.find((row) => row.id === targetId)
+        const source = rows.find((row) => row.id === sourceId)
+        if (target === undefined || source === undefined || targetId === sourceId) return null
+        if (target.customer !== source.customer) return 'different-customer'
+
+        if (target.mailbox_id !== source.mailbox_id) {
+          const undelivered = await tx.query(
+            `SELECT 1 FROM threads
+             WHERE conversation_id = $1
+               AND (delivery_status IN ('pending', 'failed') OR draft_status = 'awaiting_review')
+             LIMIT 1`,
+            [sourceId],
+          )
+          if (undelivered.length > 0) return 'undelivered-reply'
+        }
+
+        // A key only means something to whoever sent it to the source, which
+        // answers 404 from now on. Kept, it could match a key someone chooses
+        // for a new reply in the target, which would then never be sent.
+        await tx.query(
+          'UPDATE threads SET conversation_id = $1, idempotency_key = NULL WHERE conversation_id = $2',
+          [targetId, sourceId],
+        )
+        await tx.query(
+          `UPDATE conversations t
+           SET tags = t.tags || (
+                 SELECT coalesce(jsonb_agg(tag), '[]'::jsonb)
+                 FROM jsonb_array_elements(s.tags) tag WHERE NOT t.tags @> tag),
+               assignee_agent_id = coalesce(t.assignee_agent_id, s.assignee_agent_id),
+               -- Whichever wakes first, so that no follow-up is lost.
+               snoozed_until = CASE WHEN t.status = 'pending'
+                 THEN least(t.snoozed_until, s.snoozed_until) END
+           FROM conversations s WHERE t.id = $1 AND s.id = $2`,
+          [targetId, sourceId],
+        )
+        // What was merged into the source earlier keeps pointing at it. Changing
+        // those rows here could deadlock with mail following them (ingest.ts).
+        await tx.query(
+          `UPDATE conversations SET status = 'deleted', snoozed_until = NULL, merged_into_id = $1
+           WHERE id = $2`,
+          [targetId, sourceId],
+        )
+        await appendThreadInTx(tx, targetId, {
+          direction: 'note',
+          messageId: null,
+          fromAddress: supportAddress,
+          bodyText: `Merged conversation #${source.number} (${source.subject}) into this one.`,
+          authorAgentId: agentId,
+        })
+        // Open work mustn't disappear into a closed or snoozed conversation.
+        if (
+          (target.status === 'closed' && source.status !== 'closed') ||
+          (target.status === 'pending' && source.status === 'active')
+        ) {
+          await applyStatusTransitionInTx(tx, targetId, target.status, 'active')
+        }
+
+        const [merged] = await tx.query<ConversationSummaryRow>(
+          `SELECT c.id, c.number, c.subject, c.customer_email, c.status, c.tags, c.assignee_agent_id, c.snoozed_until, c.created_at, c.updated_at, ${THREAD_COUNT_SUBQUERY}, ${LATEST_BODY_TEXT_SUBQUERY}
+           FROM conversations c WHERE c.id = $1`,
+          [targetId],
+        )
+        return toConversationSummary(merged as ConversationSummaryRow)
+      })
     },
   }
 }

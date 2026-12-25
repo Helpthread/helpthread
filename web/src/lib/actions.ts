@@ -30,6 +30,8 @@ import {
   type ConversationSummary,
   deleteConversation,
   listConversations,
+  listMergeCandidates,
+  mergeConversation,
   postNote,
   postReply,
   putAssignee,
@@ -151,6 +153,38 @@ export async function putAssigneeAction(
     revalidatePath(`/conversations/${conversationId}`)
     revalidatePath('/inbox/[folder]', 'page')
     return { ok: true }
+  } catch (error) {
+    if (error instanceof ApiError) {
+      return { ok: false, code: error.code, message: error.message }
+    }
+    return { ok: false, code: 'network', message: 'Could not reach the server.' }
+  }
+}
+
+/** The conversations that can be merged into this one (spec §4k). */
+export async function listMergeCandidatesAction(
+  conversationId: string,
+): Promise<{ ok: true; conversations: ConversationSummary[] } | { ok: false }> {
+  if (!(await hasValidSession())) return { ok: false }
+  try {
+    const { conversations } = await listMergeCandidates(conversationId)
+    return { ok: true, conversations }
+  } catch {
+    return { ok: false }
+  }
+}
+
+/** Merge `sourceId` into `conversationId` (spec §4k). Can't be undone. */
+export async function mergeConversationAction(
+  conversationId: string,
+  sourceId: string,
+): Promise<ActionResult & { conversation?: ConversationSummary }> {
+  if (!(await hasValidSession())) return UNAUTHORIZED_RESULT
+  try {
+    const conversation = await mergeConversation(conversationId, sourceId)
+    revalidatePath(`/conversations/${conversationId}`)
+    revalidatePath('/inbox/[folder]', 'page')
+    return { ok: true, conversation }
   } catch (error) {
     if (error instanceof ApiError) {
       return { ok: false, code: error.code, message: error.message }

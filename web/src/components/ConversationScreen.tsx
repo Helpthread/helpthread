@@ -49,6 +49,7 @@ import { TagChip } from './ds/core/TagChip'
 import { TextInput } from './ds/core/TextInput'
 import { MessageBand } from './ds/inbox/MessageBand'
 import { ToolbarBand } from './ds/inbox/ToolbarBand'
+import { MergeDialog } from './MergeDialog'
 import { SanitizedHtml } from './SanitizedHtml'
 import { useShortcutsOverlay } from './ShortcutsProvider'
 import { useToast } from './Toaster'
@@ -679,6 +680,8 @@ export function ConversationScreen({
   const [assigneeMenuOpen, setAssigneeMenuOpen] = useState(false)
   const [statusMenuOpen, setStatusMenuOpen] = useState(false)
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
+  const [mergeOpen, setMergeOpen] = useState(false)
+  const moreMenuRef = useRef<HTMLDivElement>(null)
   const [following, setFollowing] = useState(false)
   const [previousConversationsOpen, setPreviousConversationsOpen] = useState(true)
 
@@ -699,6 +702,13 @@ export function ConversationScreen({
       if (draftSaveTimer.current !== null) clearTimeout(draftSaveTimer.current)
     }
   }, [])
+
+  // The menu item that opened the merge dialog is gone by the time it closes,
+  // so the browser has nothing to give the focus back to.
+  useEffect(() => {
+    if (!mergeOpen) return
+    return () => moreMenuRef.current?.querySelector('button')?.focus()
+  }, [mergeOpen])
 
   // Per-conversation reset — this component instance is reused across
   // conversations (j/k, prev/next chevrons navigate without remounting), so
@@ -1197,7 +1207,7 @@ export function ConversationScreen({
             <StarIcon filled={starred} />
           </IconButton>
 
-          <div style={{ position: 'relative' }}>
+          <div ref={moreMenuRef} style={{ position: 'relative' }}>
             <IconButton
               title="More"
               active={moreMenuOpen}
@@ -1220,17 +1230,16 @@ export function ConversationScreen({
               >
                 Forward
               </MenuItem>
-              <MenuItem
-                onClick={() => {
-                  setMoreMenuOpen(false)
-                  showToast({
-                    title: "Merge isn't wired yet",
-                    detail: 'Designed for v1 — arriving in a later increment.',
-                  })
-                }}
-              >
-                Merge
-              </MenuItem>
+              {status !== 'spam' && (
+                <MenuItem
+                  onClick={() => {
+                    setMoreMenuOpen(false)
+                    setMergeOpen(true)
+                  }}
+                >
+                  Merge
+                </MenuItem>
+              )}
               <MenuItem
                 onClick={() => {
                   setMoreMenuOpen(false)
@@ -1841,6 +1850,20 @@ export function ConversationScreen({
 
       {originalMessage !== null && (
         <OriginalMessageModal thread={originalMessage} onClose={() => setOriginalMessage(null)} />
+      )}
+      {mergeOpen && (
+        <MergeDialog
+          conversation={conversation}
+          onClose={() => setMergeOpen(false)}
+          onMerged={(source, merged) => {
+            setMergeOpen(false)
+            setLocalStatus(merged.status)
+            setTags(merged.tags)
+            setAssigneeAgentId(merged.assigneeAgentId)
+            showToast({ title: `Merged #${source.number} into #${merged.number}` })
+            router.refresh()
+          }}
+        />
       )}
     </div>
   )

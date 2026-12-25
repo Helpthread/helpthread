@@ -574,7 +574,10 @@ export async function handleReply(
     return apiError(404, 'not_found', 'No conversation with that id.')
   }
 
-  const updated = await deps.store.getConversation(conversation.id, { includeDeleted: false })
+  // By thread, not by conversation: a merge (§4k) may have moved it meanwhile.
+  const updated = await deps.store.getConversationByThreadId(result.threadId, {
+    includeDeleted: false,
+  })
   const thread = updated?.threads.find((t) => t.id === result.threadId)
   if (updated == null || thread === undefined) {
     // Should be unreachable: sendReply just reported a successful append of
@@ -857,7 +860,7 @@ export async function handlePutAssignee(
  * this catches). Returns the parsed value (still unvalidated against any
  * particular shape — that's each handler's own body-shape parser's job).
  */
-async function parseJsonBody(
+export async function parseJsonBody(
   request: Request,
 ): Promise<{ ok: true; value: unknown } | { ok: false }> {
   try {
@@ -989,7 +992,7 @@ function parseAssigneeBody(raw: unknown): string | null | undefined {
   return typeof assigneeAgentId === 'string' ? assigneeAgentId : undefined
 }
 
-function toConversationSummaryJson(row: {
+export function toConversationSummaryJson(row: {
   id: string
   number: number
   subject: string

@@ -2217,6 +2217,16 @@ CREATE INDEX IF NOT EXISTS conversations_customer_email_normalized_idx
 `
 
 /**
+ * Migration 41: where a merged conversation's messages went
+ * (specs/api/agent-inbox-v1.md §4k). Set only on the emptied conversation,
+ * which is also `deleted`. Mail that answers one of its old messages follows
+ * this instead of starting a new conversation.
+ */
+const MIGRATION_041_CONVERSATION_MERGE = `
+ALTER TABLE conversations ADD COLUMN merged_into_id uuid REFERENCES conversations(id);
+`
+
+/**
  * Every migration, in the order they must apply. `id` is the sole ordering
  * key (ascending) — array position is not relied upon, so re-sorting this
  * array by accident is harmless. Exported (read-only) so
@@ -2395,6 +2405,11 @@ export const MIGRATIONS: readonly Migration[] = [
     id: 34,
     name: 'customer_email_lookup',
     sql: MIGRATION_034_CUSTOMER_EMAIL_LOOKUP,
+  },
+  {
+    id: 41,
+    name: 'conversation_merge',
+    sql: MIGRATION_041_CONVERSATION_MERGE,
   },
 ]
 
