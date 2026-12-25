@@ -359,6 +359,18 @@ describe('/api/v1/conversations/{id}/merge', () => {
     expect((await store.getConversation(open))?.snoozedUntil).toBeNull()
   })
 
+  it('opens a snoozed conversation when open work is merged into it', async () => {
+    const { conversation, merge, store } = await setup()
+    const [target, closed] = [await conversation('a'), await conversation('b')]
+    const snoozedUntil = new Date(Date.now() + 3_600_000)
+    await store.setConversationStatus(target, 'pending', { snoozedUntil })
+    await store.setConversationStatus(closed, 'closed')
+    expect(await (await merge(target, closed)).json()).toMatchObject({ status: 'pending' })
+    const open = await conversation('c')
+    expect(await (await merge(target, open)).json()).toMatchObject({ status: 'active' })
+    expect((await store.getConversation(target))?.snoozedUntil).toBeNull()
+  })
+
   it('finds a message that is moved while its conversation is being read', async () => {
     const { conversation, merge, store, db } = await setup()
     const target = await conversation('a')

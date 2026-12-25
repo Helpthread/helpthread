@@ -2334,8 +2334,11 @@ export function createConversationStore(db: Db): ConversationStore {
           bodyText: `Merged conversation #${source.number} (${source.subject}) into this one.`,
           authorAgentId: agentId,
         })
-        // Work that was still open mustn't disappear into a closed conversation.
-        if (target.status === 'closed' && source.status !== 'closed') {
+        // Open work mustn't disappear into a closed or snoozed conversation.
+        if (
+          (target.status === 'closed' && source.status !== 'closed') ||
+          (target.status === 'pending' && source.status === 'active')
+        ) {
           await applyStatusTransitionInTx(tx, targetId, target.status, 'active')
         }
 

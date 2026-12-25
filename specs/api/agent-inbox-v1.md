@@ -483,9 +483,9 @@ no access to answers `404`, the same as one that doesn't exist.
   `200` with the updated summary.
 
 A merge can't be undone. The conversation in the URL keeps its number, subject and mailbox. It
-gains the other's tags, and its assignee if it had none. If it was closed and the other wasn't, it
-becomes active. If it is pending, it wakes at the earlier of the two snooze times. An internal note
-records the merge.
+gains the other's tags, and its assignee if it had none. If it was closed and the other wasn't, or
+it was pending and the other was active, it becomes active. If both are pending, it wakes at the
+earlier of the two snooze times. An internal note records the merge.
 
 The emptied conversation is retired: it answers `404` everywhere, as after §4d. Mail that answers
 one of its old messages lands in the merged conversation (threading.md §5).
@@ -498,7 +498,7 @@ that isn't recorded as sent, or a draft awaiting review. Retries send from the c
 mailbox, so moving either could strand it. Merging the other way round works, unless this one has
 such a reply or draft too.
 
-A merge sends no event of its own. Reopening a closed conversation sends
+A merge sends no event of its own. If it changes the status, that sends
 `conversation.status_changed`, as it always does. An `Idempotency-Key` used in the emptied
 conversation is forgotten.
 
