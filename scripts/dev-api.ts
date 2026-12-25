@@ -57,6 +57,7 @@ import { createPostgresQueue } from '../src/providers/adapters/postgres-queue/in
 import { verifySmtpConnection } from '../src/providers/adapters/smtp/index.js'
 import { createAgentStore } from '../src/store/agents.js'
 import { createAssistantStore } from '../src/store/assistants.js'
+import { createThreadAttachmentStore } from '../src/store/attachments.js'
 import { createConversationStore } from '../src/store/conversations.js'
 import { createEventOutboxStore } from '../src/store/event-outbox.js'
 import { createImapConfigStore } from '../src/store/imap-config.js'
@@ -96,6 +97,7 @@ async function main(): Promise<void> {
   await migrate(db)
   const store = createConversationStore(db)
   const sender = createDevEmailSender()
+  const blobStore = createDevBlobStore()
 
   // Agents & Authentication (HT-54) — core, required by createInboxApi.
   // No HELPTHREAD_UI_BASE_URL in this harness (there is no web dev server
@@ -169,6 +171,7 @@ async function main(): Promise<void> {
   // (2026-07-25). Wired with the real stores over the same dev `db`.
   const api = createInboxApi({
     store,
+    attachments: { store: createThreadAttachmentStore(db), blobStore },
     apiToken: API_TOKEN,
     sender,
     senderResolver,
@@ -220,7 +223,7 @@ async function main(): Promise<void> {
   const ingestDeps = {
     db,
     inboundDeliveryStore: createInboundDeliveryStore(db),
-    blobStore: createDevBlobStore(),
+    blobStore,
     keyring: KEYRING,
   }
 

@@ -55,7 +55,7 @@
  * sweep, exactly as `listDeliverableThreads` itself failing always has.
  */
 
-import type { EmailSender } from '../providers/index.js'
+import type { BlobStore, EmailSender } from '../providers/index.js'
 import type { ConversationStore } from '../store/conversations.js'
 import {
   assertLeaseExceedsSenderBound,
@@ -90,6 +90,8 @@ export interface DeliveryWorkerDeps {
    * same pre-suppression. ABSENT BY DEFAULT, a no-op when unset.
    */
   selfEchoGuard?: SelfEchoGuardDeps
+  /** Holds the files of outbound messages. Without it, a message with files fails instead of going out without them. */
+  blobStore?: BlobStore
 }
 
 /** Tuning knobs for one sweep; every field defaults, so `runDeliveryWorker(deps)` alone is a complete, reasonable call. */
@@ -191,7 +193,11 @@ export async function runDeliveryWorker(
         )
       }
       sender = resolved.sender
-      assertLeaseExceedsSenderBound(sender, leaseMs)
+      assertLeaseExceedsSenderBound(
+        sender,
+        leaseMs,
+        Boolean(claimed.sendEnvelope?.attachments?.length),
+      )
     } catch (err) {
       if (!(err instanceof SenderResolutionError)) {
         // A lease/maxSendMs misconfiguration, or a genuinely unexpected
@@ -226,6 +232,7 @@ export async function runDeliveryWorker(
       store: deps.store,
       sender,
       selfEchoGuard: deps.selfEchoGuard,
+      blobStore: deps.blobStore,
     })
     if (result.ok) {
       sent++

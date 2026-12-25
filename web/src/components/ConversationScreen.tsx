@@ -49,6 +49,7 @@ import { TagChip } from './ds/core/TagChip'
 import { TextInput } from './ds/core/TextInput'
 import { MessageBand } from './ds/inbox/MessageBand'
 import { ToolbarBand } from './ds/inbox/ToolbarBand'
+import { AttachButton, ReplyFileList, useReplyFiles } from './ReplyAttachments'
 import { SanitizedHtml } from './SanitizedHtml'
 import { useShortcutsOverlay } from './ShortcutsProvider'
 import { useToast } from './Toaster'
@@ -270,7 +271,7 @@ function StarIcon({ filled }: { filled: boolean }) {
   )
 }
 
-/** HT-46 inbound-attachment marker — the same stroke weight/size family as
+/** HT-46 attachment marker — the same stroke weight/size family as
  *  the other inline message-band icons on this screen. */
 function PaperclipIcon() {
   return (
@@ -667,6 +668,10 @@ export function ConversationScreen({
   // One key per logical send (spec §4a) — rotated on success, and on a
   // validation failure (the original attempt never reached the send path).
   const idempotencyKey = useRef<string>(crypto.randomUUID())
+  const replyFiles = useReplyFiles(conversation.id)
+  // Once a send may have reached the server, trying again repeats THAT
+  // message (spec §4a). Files changed in between would silently not be sent.
+  const [filesLocked, setFilesLocked] = useState(false)
 
   const [status, setLocalStatus] = useState<ConversationStatus>(conversation.status)
   const [tags, setTags] = useState<string[]>(conversation.tags)
@@ -713,6 +718,8 @@ export function ConversationScreen({
     setNoteDraft('')
     setComposerError(null)
     setSendFailed(false)
+    replyFiles.clear()
+    setFilesLocked(false)
     setAssigneeAgentId(conversation.assigneeAgentId)
     idempotencyKey.current = crypto.randomUUID()
     setComposerGeneration((generation) => generation + 1)
@@ -813,18 +820,35 @@ export function ConversationScreen({
       setComposerError('Replies are limited to 5,000 characters.')
       return
     }
+    if (replyFiles.uploading) {
+      setComposerError('Your files are still uploading. Send again when they are done.')
+      return
+    }
+    if (replyFiles.failed) {
+      setComposerError("Remove the files that couldn't be attached first.")
+      return
+    }
+    const attachments = replyFiles.files.flatMap((file) => file.id ?? [])
     setComposerError(null)
     setSendFailed(false)
     const html = el !== null && hasRichFormatting(el) ? el.innerHTML : undefined
     const wasClosedOrSpam = status === 'closed' || status === 'spam'
     startTransition(async () => {
-      const result = await sendReplyAction(conversation.id, text, idempotencyKey.current, html)
+      const result = await sendReplyAction(
+        conversation.id,
+        text,
+        idempotencyKey.current,
+        html,
+        attachments.length > 0 ? attachments : undefined,
+      )
+      setFilesLocked(!result.ok && result.code !== 'validation_failed')
       if (result.ok) {
         clearDraft(conversation.id)
         replyDraftTextRef.current = ''
         replyBodyHtmlRef.current = null
         if (el !== null) el.innerHTML = ''
         setReplyTextLength(0)
+        replyFiles.clear()
         idempotencyKey.current = crypto.randomUUID()
         setComposerOpen(false)
         if (wasClosedOrSpam) {
@@ -1493,6 +1517,16 @@ export function ConversationScreen({
                   >
                     <LinkIcon />
                   </button>
+                  <AttachButton
+                    onChoose={(chosen) => {
+                      setComposerError(null)
+                      replyFiles.add(chosen)
+                    }}
+                    disabled={isPending || filesLocked}
+                    style={FORMAT_BUTTON_STYLE}
+                  >
+                    <PaperclipIcon />
+                  </AttachButton>
                   <span style={{ flex: 1 }} />
                   <span style={{ fontSize: 11, color: 'var(--ht-ink-dim)' }}>
                     Formatting is sent as HTML alongside plain text
@@ -1535,6 +1569,14 @@ export function ConversationScreen({
                     style={CONTENT_EDITABLE_STYLE}
                   />
                 </div>
+                <ReplyFileList
+                  files={replyFiles.files}
+                  onRemove={(key) => {
+                    setComposerError(null)
+                    replyFiles.remove(key)
+                  }}
+                  disabled={isPending || filesLocked}
+                />
               </>
             ) : (
               <textarea
@@ -1643,7 +1685,7 @@ export function ConversationScreen({
                       URLs expire, so this is always the URL exactly as the
                       API gave it, opened fresh in a new tab rather than
                       cached or re-derived. */}
-                  {kind === 'inbound' && thread.attachments.length > 0 && (
+                  {thread.attachments.length > 0 && (
                     <div
                       style={{
                         marginTop: 8,

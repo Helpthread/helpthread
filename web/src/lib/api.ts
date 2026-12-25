@@ -86,6 +86,8 @@ export class ApiError extends Error {
 
 /** Upstream fetch timeout — a hung API must fail fast, not hang the render. */
 const REQUEST_TIMEOUT_MS = 15_000
+/** For calls that move files. Just under the engine's own limit of 50 seconds. */
+const FILE_REQUEST_TIMEOUT_MS = 45_000
 
 /**
  * Where the engine is. In a single-project deployment it is mounted at this
@@ -188,6 +190,9 @@ async function request<T>(
     method?: string
     body?: unknown
     headers?: Record<string, string>
+    /** Sent as it is, instead of `body`. The caller sets its `Content-Type`. */
+    rawBody?: ArrayBuffer
+    timeoutMs?: number
     /** Attach `X-Helpthread-Agent-Id` from the verified session cookie — see the module doc. */
     actingAgent?: boolean
   } = {},
@@ -216,12 +221,13 @@ async function request<T>(
     method: init.method ?? 'GET',
     headers,
     ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    ...(init.rawBody !== undefined ? { body: init.rawBody } : {}),
     // Authenticated support data: the API says no-store (spec §3) and the
     // client agrees — every render sees current truth.
     cache: 'no-store',
     // Bound every call so a hung upstream fails fast (→ error boundary /
     // action network-error) rather than hanging the server render.
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(init.timeoutMs ?? REQUEST_TIMEOUT_MS),
   })
 
   if (response.status === 204) {
@@ -300,13 +306,29 @@ export function getConversation(id: string): Promise<ConversationDetail> {
  */
 export function postReply(
   id: string,
-  input: { text: string; html?: string },
+  input: { text: string; html?: string; attachments?: string[] },
   idempotencyKey: string,
 ): Promise<ThreadView> {
   return request(`/api/v1/conversations/${segment(id)}/replies`, {
     method: 'POST',
     body: input,
     headers: { 'Idempotency-Key': idempotencyKey },
+    ...(input.attachments !== undefined ? { timeoutMs: FILE_REQUEST_TIMEOUT_MS } : {}),
+  })
+}
+
+/** Upload one file for a reply (spec §4l). The returned `id` goes in {@link postReply}'s `attachments`. */
+export function uploadReplyAttachment(
+  conversationId: string,
+  file: { filename: string; contentType: string; content: ArrayBuffer },
+): Promise<{ id: string }> {
+  const query = new URLSearchParams({ filename: file.filename })
+  return request(`/api/v1/conversations/${segment(conversationId)}/attachments?${query}`, {
+    method: 'POST',
+    rawBody: file.content,
+    headers: { 'Content-Type': file.contentType },
+    actingAgent: true,
+    timeoutMs: FILE_REQUEST_TIMEOUT_MS,
   })
 }
 

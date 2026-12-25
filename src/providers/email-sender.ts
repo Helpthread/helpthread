@@ -77,6 +77,16 @@ export interface OutboundEmail {
 
   /** HTML body. At least one of `text`/`html` should be provided. */
   html?: string
+
+  /** Files sent along with the message. */
+  attachments?: OutboundAttachment[]
+}
+
+/** One file on an {@link OutboundEmail}. */
+export interface OutboundAttachment {
+  filename: string
+  contentType: string
+  content: Uint8Array
 }
 
 /**

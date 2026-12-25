@@ -30,6 +30,7 @@ import {
   type StoredThread,
 } from '../store/conversations.js'
 import { decodeCursor, encodeCursor } from './cursor.js'
+import { resolveAttachments } from './reply-attachments.js'
 import { apiError, json, noContent } from './responses.js'
 import { isUuid } from './uuid.js'
 
@@ -428,6 +429,8 @@ export async function handleReply(
     mailDomain: string
     openTracking?: { publicBaseUrl: string }
     selfEchoGuard?: SelfEchoGuardDeps
+    /** Holds the files attached to replies (spec §4l). */
+    attachments?: { store: ThreadAttachmentStore; blobStore: BlobStore }
     /** HT-70 (spec §3's author-identity forward-carry): the acting Agent's id from `X-Helpthread-Agent-Id`, or `null` when absent/unknown — `src/api/index.ts` resolves this before dispatch. Never an error when absent (spec §9 decision 4). */
     authorAgentId?: string | null
   },
@@ -477,7 +480,7 @@ export async function handleReply(
     return apiError(
       400,
       'validation_failed',
-      `text is required and must be ${MIN_REPLY_TEXT_LENGTH}-${MAX_REPLY_TEXT_LENGTH} characters; html, if present, must be a string.`,
+      `text is required and must be ${MIN_REPLY_TEXT_LENGTH}-${MAX_REPLY_TEXT_LENGTH} characters; html, if present, must be a string; attachments, if present, must be a list of ids.`,
     )
   }
 
@@ -492,6 +495,9 @@ export async function handleReply(
   if (conversation === null || conversation.status === 'deleted') {
     return apiError(404, 'not_found', 'No conversation with that id.')
   }
+
+  const attachments = resolveAttachments(replyBody.attachments ?? [], conversation.id, deps.keyring)
+  if (typeof attachments === 'string') return apiError(400, 'validation_failed', attachments)
 
   const { subject, inReplyTo, references } = deriveReplyHeaders(conversation)
 
@@ -537,6 +543,7 @@ export async function handleReply(
       idempotencyKey,
       authorAgentId: deps.authorAgentId ?? null,
       thenSetStatus: replyBody.thenSetStatus,
+      attachments,
     },
     {
       store: deps.store,
@@ -545,6 +552,7 @@ export async function handleReply(
       mailDomain: deps.mailDomain,
       ...(deps.openTracking !== undefined ? { openTracking: deps.openTracking } : {}),
       ...(deps.selfEchoGuard !== undefined ? { selfEchoGuard: deps.selfEchoGuard } : {}),
+      ...(deps.attachments !== undefined ? { blobStore: deps.attachments.blobStore } : {}),
     },
   )
 
@@ -583,7 +591,16 @@ export async function handleReply(
     return apiError(500, 'server_error', 'Internal server error.')
   }
 
-  return json(201, toThreadViewJson(thread))
+  let files: AttachmentViewJson[] | undefined
+  if (deps.attachments !== undefined && thread.sendEnvelope?.attachments?.length) {
+    try {
+      files = (await attachmentViewsByThreadId(conversation.id, deps.attachments)).get(thread.id)
+    } catch (err) {
+      // The reply went out, so an error here would invite sending it again.
+      console.error('[handleReply] could not list the files of a sent reply', err)
+    }
+  }
+  return json(201, toThreadViewJson(thread, files))
 }
 
 /**
@@ -873,6 +890,8 @@ interface ReplyRequestBody {
   html?: string
   /** "Send & Close" (HT-78) — see {@link handleReply}'s doc comment. */
   thenSetStatus?: 'closed' | 'pending'
+  /** Ids from the upload endpoint (spec §4l), not yet checked. */
+  attachments?: string[]
 }
 
 /**
@@ -883,7 +902,7 @@ interface ReplyRequestBody {
  */
 function parseReplyBody(raw: unknown): ReplyRequestBody | null {
   if (typeof raw !== 'object' || raw === null) return null
-  const { text, html, thenSetStatus } = raw as Record<string, unknown>
+  const { text, html, thenSetStatus, attachments } = raw as Record<string, unknown>
 
   if (
     typeof text !== 'string' ||
@@ -896,11 +915,18 @@ function parseReplyBody(raw: unknown): ReplyRequestBody | null {
   if (thenSetStatus !== undefined && thenSetStatus !== 'closed' && thenSetStatus !== 'pending') {
     return null
   }
+  if (
+    attachments !== undefined &&
+    !(Array.isArray(attachments) && attachments.every((id) => typeof id === 'string'))
+  ) {
+    return null
+  }
 
   return {
     text,
     ...(html !== undefined ? { html } : {}),
     ...(thenSetStatus !== undefined ? { thenSetStatus } : {}),
+    ...(attachments !== undefined ? { attachments } : {}),
   }
 }
 
@@ -1021,10 +1047,8 @@ function toConversationSummaryJson(row: {
 
 /**
  * Map one `StoredThread` to its wire shape. `attachments` defaults to `[]` —
- * every caller EXCEPT {@link handleGetConversation} passes none, because a
- * thread this API just created (a reply or a note) cannot yet have any
- * (HT-46: attachments are inbound-only, and only `handleGetConversation`'s
- * deps carry the `ThreadAttachmentStore`/`BlobStore` needed to look them up).
+ * every caller except {@link handleGetConversation} and {@link handleReply}
+ * passes none, because notes and drafts can't have any.
  *
  * Exported (HT-70): `src/api/drafts.ts`'s handlers build the SAME
  * `ThreadView` shape for a draft row (a draft IS a thread, per the

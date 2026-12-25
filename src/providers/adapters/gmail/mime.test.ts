@@ -10,6 +10,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
+import { parseInboundEmail } from '../../../mail/parse.js'
 import { type Keyring, mintReplyMessageId } from '../../../mail/reply-token.js'
 import type { OutboundEmail } from '../../email-sender.js'
 import { buildRawMessage } from './mime.js'
@@ -320,5 +321,57 @@ describe('buildRawMessage', () => {
 
     expect(maxLineLength(raw)).toBeLessThanOrEqual(998)
     expect(unfold(raw)).toContain(`References: ${references.join(' ')}`)
+  })
+})
+
+describe('buildRawMessage attachments', () => {
+  const file = (filename: string, contentType = 'text/plain', content = 'file body') => ({
+    filename,
+    contentType,
+    content: new TextEncoder().encode(content),
+  })
+  const roundTrip = async (attachments: OutboundEmail['attachments']) => {
+    const raw = buildRawMessage({ ...base, text: 'hello', html: '<b>hello</b>', attachments })
+    return { raw, parsed: await parseInboundEmail(new TextEncoder().encode(raw)) }
+  }
+
+  it('survives a round trip through the parser, with both bodies and the Message-ID', async () => {
+    const binary = Uint8Array.from({ length: 5000 }, (_, i) => i % 256)
+    const { raw, parsed } = await roundTrip([
+      file('notes.txt'),
+      { filename: 'photo.png', contentType: 'image/png', content: binary },
+    ])
+    expect(parsed.messageId).toBe(messageId)
+    expect(parsed.text?.trim()).toBe('hello')
+    expect(parsed.html?.trim()).toBe('<b>hello</b>')
+    expect(parsed.attachments.map((a) => [a.filename, a.contentType])).toEqual([
+      ['notes.txt', 'text/plain'],
+      ['photo.png', 'image/png'],
+    ])
+    expect(new Uint8Array(parsed.attachments[1]?.content ?? [])).toEqual(binary)
+    expect(maxLineLength(raw)).toBeLessThan(998)
+  })
+
+  it.each([
+    ['Größe "1" (neu).txt', 'Größe "1" (neu).txt'],
+    ['日本語 🎉.pdf', '日本語 🎉.pdf'],
+    ["it's $& 100%.txt", "it's $& 100%.txt"],
+    ['../../etc/passwd', '.._.._etc_passwd'],
+    [`half ${'\ud83c'}.txt`, 'half \ufffd.txt'],
+    ['', 'attachment'],
+  ])('keeps the name %j readable', async (name, expected) => {
+    expect((await roundTrip([file(name)])).parsed.attachments[0]?.filename).toBe(expected)
+  })
+
+  it('cannot be used to inject a header, and caps a very long name', async () => {
+    const { raw, parsed } = await roundTrip([
+      file('a.txt"\r\nBcc: attacker@example.test\r\n\r\n', 'text/plain\r\nBcc: x@example.test'),
+      file(`${'ü'.repeat(5000)}.pdf`),
+    ])
+    expect(raw).not.toMatch(/^Bcc:/m)
+    expect(parsed.attachments).toHaveLength(2)
+    expect(parsed.attachments[0]?.contentType).toBe('application/octet-stream')
+    expect(parsed.attachments[1]?.filename).toMatch(/^ü+\.pdf$/)
+    expect(maxLineLength(raw)).toBeLessThan(998)
   })
 })

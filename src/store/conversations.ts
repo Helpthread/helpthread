@@ -133,6 +133,16 @@ export interface SendEnvelope {
   cc?: string[]
   subject: string
   references?: string[]
+  /** Files sent with the message. Their bytes are in the blob store. */
+  attachments?: OutboundAttachmentRef[]
+}
+
+/** Where one outbound file is stored, and what to call it. */
+export interface OutboundAttachmentRef {
+  filename: string
+  contentType: string
+  size: number
+  blobKey: string
 }
 
 /** The actor kind that authored a thread (HT-68; specs/plugins/substrate-v1.md §2). `'customer'` for inbound mail, `'agent'` for human-authored outbound/notes, `'assistant'` for an AI-authored draft. */
@@ -1634,6 +1644,17 @@ export function createConversationStore(db: Db): ConversationStore {
               )[0]?.status
 
         const result = await appendThreadInTx(tx, conversationId, thread)
+
+        // What the message shows as its files. Sending reads the envelope.
+        if (result.ok && result.created) {
+          await insertThreadAttachmentsInTx(
+            tx,
+            (thread.sendEnvelope?.attachments ?? []).map((ref) => ({
+              ...ref,
+              threadId: result.threadId,
+            })),
+          )
+        }
 
         // Applied in the SAME transaction as the thread persist, AFTER it
         // (module doc) — and ONLY for a genuinely NEW insert (`result.ok &&

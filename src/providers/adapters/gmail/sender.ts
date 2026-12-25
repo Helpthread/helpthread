@@ -88,6 +88,7 @@ interface GmailSendResponseBody {
 
 /** Gmail API base URL. Kept as a constant so the endpoint is grep-able/testable in one place. */
 const GMAIL_API_BASE = 'https://gmail.googleapis.com/gmail/v1'
+const GMAIL_UPLOAD_BASE = 'https://gmail.googleapis.com/upload/gmail/v1'
 
 /** Cap on how much of a non-2xx response body we fold into the thrown error, so a large/weird error page can't blow up log lines. */
 const MAX_ERROR_BODY_CHARS = 500
@@ -121,6 +122,7 @@ function redactReplyTokens(text: string): string {
 export function createGmailEmailSender(options: GmailEmailSenderOptions): EmailSender {
   const { getAccessToken, fetchImpl = fetch, userId = 'me', timeoutMs = 30_000 } = options
   const endpoint = `${GMAIL_API_BASE}/users/${encodeURIComponent(userId)}/messages/send`
+  const uploadEndpoint = `${GMAIL_UPLOAD_BASE}/users/${encodeURIComponent(userId)}/messages/send?uploadType=media`
 
   return {
     // The same value that bounds the HTTP call below (`AbortSignal.timeout`)
@@ -130,19 +132,23 @@ export function createGmailEmailSender(options: GmailEmailSenderOptions): EmailS
 
     async send(email: OutboundEmail): Promise<EmailSendResult> {
       const raw = buildRawMessage(email)
-      const encoded = Buffer.from(raw, 'utf8').toString('base64url')
 
       // Fetched fresh on every send — see the module doc on why this is
       // never cached here.
       const accessToken = await getAccessToken()
 
-      const response = await fetchImpl(endpoint, {
+      // The JSON form is for small messages. One with files goes to the upload
+      // endpoint, which takes the message as it is, up to 35 MB.
+      const upload = email.attachments !== undefined && email.attachments.length > 0
+      const response = await fetchImpl(upload ? uploadEndpoint : endpoint, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
+          'Content-Type': upload ? 'message/rfc822' : 'application/json',
         },
-        body: JSON.stringify({ raw: encoded }),
+        body: upload
+          ? raw
+          : JSON.stringify({ raw: Buffer.from(raw, 'utf8').toString('base64url') }),
         // Bounds the whole exchange — connection, response headers, AND the
         // body reads below (an aborted signal cancels the response stream
         // too). See the `timeoutMs` option doc for the failure semantics.

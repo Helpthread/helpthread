@@ -202,4 +202,23 @@ describe('createGmailEmailSender', () => {
     expect(message).not.toContain(rawEcho)
     expect(message).toContain('[REDACTED-BASE64]')
   })
+
+  it('uploads a message with files as it is, instead of as JSON', async () => {
+    const { fetchImpl, calls } = fakeFetch(200, { id: 'gmail-123' })
+    const sender = createGmailEmailSender({ getAccessToken: async () => 'token', fetchImpl })
+    const content = new TextEncoder().encode('file body')
+
+    const result = await sender.send({
+      ...email,
+      attachments: [{ filename: 'a.txt', contentType: 'text/plain', content }],
+    })
+
+    expect(result.providerMessageId).toBe('gmail-123')
+    expect(calls[0]?.url).toBe(
+      'https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media',
+    )
+    expect(calls[0]?.init.headers).toMatchObject({ 'Content-Type': 'message/rfc822' })
+    expect(calls[0]?.init.body).toContain(`Message-ID: ${email.messageId}`)
+    expect(calls[0]?.init.body).toContain(Buffer.from('file body').toString('base64'))
+  })
 })

@@ -75,10 +75,12 @@ export async function sendReplyAction(
   text: string,
   idempotencyKey: string,
   html?: string,
+  /** Ids of uploaded files (spec §4l). */
+  attachments?: string[],
 ): Promise<ActionResult> {
   if (!(await hasValidSession())) return UNAUTHORIZED_RESULT
   try {
-    await postReply(conversationId, { text, html }, idempotencyKey)
+    await postReply(conversationId, { text, html, attachments }, idempotencyKey)
     revalidatePath(`/conversations/${conversationId}`)
     revalidatePath('/inbox/[folder]', 'page')
     return { ok: true }
